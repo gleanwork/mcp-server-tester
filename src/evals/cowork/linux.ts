@@ -1446,9 +1446,16 @@ async function handleLinuxHitl(
         ? (error.telemetry?.action_count ?? 0)
         : 0;
     if (error instanceof CoworkApprovalRequiredError)
+      // The receipt counts this card. An earlier answer or folder denial is
+      // authorized work, not a click on the approval.
       throw new CoworkApprovalRequiredError(
         error.message,
-        telemetry(started, actions, 'partial', counts)
+        telemetry(
+          started,
+          error.telemetry?.action_count ?? 0,
+          'partial',
+          counts
+        )
       );
     // A driver call that failed without a receipt may have acted.
     const unknown =

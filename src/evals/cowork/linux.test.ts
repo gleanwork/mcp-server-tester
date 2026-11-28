@@ -1166,6 +1166,38 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
     }
   );
 
+  it('does not count an earlier HITL action as a click on the refused approval', async () => {
+    child.responses.push(
+      {
+        value: {
+          status: 'hitl_checked',
+          action_count: 1,
+          duration_ms: 1,
+          denied: 'folder_request',
+        },
+      },
+      {
+        failed: true,
+        value: {
+          status: 'failed',
+          error: 'approval_requires_explicit_write_policy',
+          action_count: 0,
+          duration_ms: 1,
+        },
+      }
+    );
+    await expect(
+      linuxCoworkPlatform.handleHitl({
+        ...options(),
+        env: { ...session, MST_DESKTOP_OWNED: '1' },
+        approveWriteTools: false,
+        isComplete: async () => false,
+      })
+    ).rejects.toMatchObject({
+      telemetry: { action_count: 0, folder_requests_denied: 1 },
+    });
+  });
+
   const scanFailure = (error: string, action_count = 0) => ({
     failed: true,
     value: { status: 'failed', error, action_count, duration_ms: 1 },
