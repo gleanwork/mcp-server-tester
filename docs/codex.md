@@ -101,7 +101,7 @@ The trial reports the trace as its [client artifacts](./evaluation-framework.md#
 
 - `manifest.json`: the trace's ID and the thread's.
 - `trace.jsonl`: Codex's events, in order. An `inference_started` event names the request's file (`request_payload.path`); `inference_completed`, the response's (`response_payload.path`).
-- `payloads/`: the requests, responses, tool calls, results and session events those events name.
+- `payloads/`: the requests, responses, tool calls, results and session events those events name. Codex 0.172 writes each as a zstd shard (`000000.zst`). MST decompresses the shard, replaces credentials in the payload, and stores it compressed again.
 
 `codex debug trace-reduce <bundle>` replays a bundle into `state.json`: what the model saw in each request, and what ran.
 

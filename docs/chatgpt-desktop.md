@@ -99,9 +99,10 @@ and does not change how MST submits the evaluated query through the app.
 MST launches the app with `CODEX_ROLLOUT_TRACE_ROOT` pointing at a private
 batch directory. After a trial, it copies only bundles whose native
 manifest's `root_thread_id` matches that trial's uniquely attributed native
-session. MST reads manifest versions 1 and 2 (Codex 0.167, bundled with
-ChatGPT 26.1103, writes 2); a bundle of the trial's thread in another version
-is not kept, and `notKept` names the version. It never gives a judge the batch
+session. MST reads manifest versions 1, 2, and 3 (Codex 0.167, bundled with
+ChatGPT 26.1103, writes 2; Codex 0.172 writes 3, with payloads in zstd
+shards). A bundle of the trial's thread in another version is not kept,
+and `notKept` names the version. It never gives a judge the batch
 directory or a bundle selected only by its filename. A failed but bound turn
 can keep its partial trace, as can a turn whose evidence failed a later check.
 A turn keeps no trace when it is unbound, or when an earlier trial of the batch
