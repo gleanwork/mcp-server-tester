@@ -17,6 +17,11 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  constants as zlibConstants,
+  zstdCompressSync,
+  zstdDecompressSync,
+} from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_LIMITS } from './allArtifacts.js';
 import {
@@ -98,6 +103,31 @@ describe('copyRolloutTrace', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  /** One Codex shard record: a 10-byte header, the id, then the body. */
+  const shardRecord = (id: string, body: string): Buffer => {
+    const idBytes = Buffer.from(id);
+    const bodyBytes = Buffer.from(body);
+    const header = Buffer.alloc(10);
+    header.writeUInt16LE(idBytes.length, 0);
+    header.writeBigUInt64LE(BigInt(bodyBytes.length), 2);
+    return Buffer.concat([header, idBytes, bodyBytes]);
+  };
+  const compressShard = (plain: Buffer): Buffer =>
+    zstdCompressSync(plain, {
+      params: {
+        [zlibConstants.ZSTD_c_compressionLevel]: 3,
+        [zlibConstants.ZSTD_c_checksumFlag]: 1,
+        [zlibConstants.ZSTD_c_windowLog]: 23,
+      },
+    });
+  const readShard = async (dir: string, name: string): Promise<Buffer> => {
+    const compressed = await readFile(join(dir, name));
+    const plain = zstdDecompressSync(compressed);
+    const idLength = plain.readUInt16LE(0);
+    const bodyLength = Number(plain.readBigUInt64LE(2));
+    return plain.subarray(10 + idLength, 10 + idLength + bodyLength);
+  };
+
   it('copies a bundle of directories and regular files', async () => {
     const copy = await copyRolloutTrace(root, [bundle]);
     try {
@@ -108,6 +138,192 @@ describe('copyRolloutTrace', () => {
     } finally {
       await rm(copy.dir, { recursive: true, force: true });
     }
+  });
+
+  it('redacts a credential inside a zstd payload shard', async () => {
+    const secret = 'sk-secret-123456';
+    const quoted = 'pa"ss\\word-1234';
+    const shard = compressShard(
+      shardRecord(
+        'request-1',
+        JSON.stringify({ header: `Bearer ${secret}`, quoted })
+      )
+    );
+    // A second frame, as a shard admitted on its own near the bundle limit.
+    const extra = compressShard(
+      shardRecord('request-2', JSON.stringify({ token: secret }))
+    );
+    await writeFile(
+      join(payloads(), '000000.zst'),
+      Buffer.concat([shard, extra])
+    );
+    const copy = await copyRolloutTrace(root, [bundle], {
+      secrets: [secret, quoted],
+    });
+    try {
+      const copiedShard = await readFile(
+        join(copy.dir, ROLLOUT_TRACE_DIR, bundle, 'payloads', '000000.zst')
+      );
+      expect(copiedShard.includes(Buffer.from(secret))).toBe(false);
+      expect(copiedShard.includes(Buffer.from(quoted))).toBe(false);
+      const plain = zstdDecompressSync(copiedShard);
+      expect(plain.includes(Buffer.from(secret))).toBe(false);
+      expect(plain.includes(Buffer.from(quoted))).toBe(false);
+      expect(plain.toString()).toContain('"token":"[REDACTED]"');
+      expect(
+        JSON.parse(
+          (
+            await readShard(
+              join(copy.dir, ROLLOUT_TRACE_DIR, bundle, 'payloads'),
+              '000000.zst'
+            )
+          ).toString()
+        )
+      ).toEqual({
+        header: 'Bearer [REDACTED]',
+        quoted: '[REDACTED]',
+      });
+      expect(await readFile(join(payloads(), '000000.zst'))).toEqual(
+        Buffer.concat([shard, extra])
+      );
+    } finally {
+      await rm(copy.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not keep a shard whose plaintext is over the file limit', async () => {
+    await writeFile(
+      join(payloads(), '000000.zst'),
+      compressShard(shardRecord('id', 'x'.repeat(80)))
+    );
+    const copying = copyRolloutTrace(root, [bundle], {
+      limits: { ...ARTIFACT_LIMITS, fileBytes: 40 },
+    });
+    await expect(copying).rejects.toMatchObject({
+      kind: 'limit',
+      message: `${bundle}/payloads/000000.zst is larger than 40 bytes`,
+    });
+  });
+
+  it('does not keep a shard whose redacted payload exceeds the file limit', async () => {
+    const secret = 'abcd';
+    // The compressed shard and its plaintext fit; replacing the short
+    // credential with `[REDACTED]` pushes the plaintext over the limit.
+    const body = `${'a'.repeat(1000)}${secret}`;
+    await writeFile(
+      join(payloads(), '000000.zst'),
+      compressShard(shardRecord('id', body))
+    );
+    const copying = copyRolloutTrace(root, [bundle], {
+      secrets: [secret],
+      limits: { ...ARTIFACT_LIMITS, fileBytes: 1016 },
+    });
+    await expect(copying).rejects.toMatchObject({
+      kind: 'limit',
+      message: `${bundle}/payloads/000000.zst is larger than 1016 bytes`,
+    });
+  });
+
+  it('redacts a credential in a partial trailing record', async () => {
+    const secret = 'sk-secret-123456';
+    const plain = Buffer.concat([
+      shardRecord('request-1', '{"ok":true}'),
+      Buffer.from(secret),
+    ]);
+    await writeFile(join(payloads(), '000000.zst'), compressShard(plain));
+    const copy = await copyRolloutTrace(root, [bundle], { secrets: [secret] });
+    try {
+      const kept = zstdDecompressSync(
+        await readFile(
+          join(copy.dir, ROLLOUT_TRACE_DIR, bundle, 'payloads', '000000.zst')
+        )
+      );
+      expect(kept.includes(Buffer.from(secret))).toBe(false);
+      expect(kept.includes(Buffer.from('[REDACTED]'))).toBe(true);
+      expect(kept.includes(Buffer.from('{"ok":true}'))).toBe(true);
+    } finally {
+      await rm(copy.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('redacts a credential that crosses a record boundary', async () => {
+    const secret = 'sk-secret-123456';
+    const plain = Buffer.concat([
+      shardRecord('request-1', secret.slice(0, 6)),
+      Buffer.from(secret.slice(6)),
+    ]);
+    await writeFile(join(payloads(), '000000.zst'), compressShard(plain));
+    const copy = await copyRolloutTrace(root, [bundle], { secrets: [secret] });
+    try {
+      const kept = zstdDecompressSync(
+        await readFile(
+          join(copy.dir, ROLLOUT_TRACE_DIR, bundle, 'payloads', '000000.zst')
+        )
+      );
+      expect(kept.includes(Buffer.from(secret))).toBe(false);
+      expect(kept.includes(Buffer.from('[REDACTED]'))).toBe(true);
+    } finally {
+      await rm(copy.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not keep a shard whose payload id no longer fits after redaction', async () => {
+    const secret = 'abcd';
+    const id = `${'a'.repeat(65_531)}${secret}`;
+    await writeFile(
+      join(payloads(), '000000.zst'),
+      compressShard(shardRecord(id, '{}'))
+    );
+    const copying = copyRolloutTrace(root, [bundle], { secrets: [secret] });
+    await expect(copying).rejects.toMatchObject({
+      kind: 'unsafe',
+      message: `${bundle}/payloads/000000.zst is a compressed shard MST could not read`,
+    });
+  });
+
+  it('does not keep a .zst file that is not a zstd frame', async () => {
+    await writeFile(join(payloads(), '000000.zst'), Buffer.from('not a frame'));
+    const copying = copyRolloutTrace(root, [bundle]);
+    await expect(copying).rejects.toMatchObject({
+      kind: 'unsafe',
+      message: `${bundle}/payloads/000000.zst is a compressed shard MST could not read`,
+    });
+  });
+
+  it('redacts a zstd payload that is not named .zst', async () => {
+    const secret = 'sk-secret-123456';
+    await writeFile(
+      join(payloads(), 'request.bin'),
+      compressShard(shardRecord('request-1', JSON.stringify({ token: secret })))
+    );
+    const copy = await copyRolloutTrace(root, [bundle], { secrets: [secret] });
+    try {
+      const kept = zstdDecompressSync(
+        await readFile(
+          join(copy.dir, ROLLOUT_TRACE_DIR, bundle, 'payloads', 'request.bin')
+        )
+      );
+      expect(kept.includes(Buffer.from(secret))).toBe(false);
+      expect(kept.toString()).toContain('[REDACTED]');
+    } finally {
+      await rm(copy.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not keep a compressed shard it cannot decompress', async () => {
+    const secret = 'sk-secret-123456';
+    await writeFile(
+      join(payloads(), '000000.zst'),
+      Buffer.concat([
+        compressShard(shardRecord('request-1', '{"ok":true}')),
+        Buffer.from(secret),
+      ])
+    );
+    const copying = copyRolloutTrace(root, [bundle], { secrets: [secret] });
+    await expect(copying).rejects.toMatchObject({
+      kind: 'unsafe',
+      message: `${bundle}/payloads/000000.zst is a compressed shard MST could not read`,
+    });
   });
 
   it('does not copy a bundle it is given that is a symbolic link', async () => {
@@ -329,11 +545,30 @@ describe('keepRolloutTrace', () => {
     expect(await keptBundles(trace)).toEqual(['trace-1-trial-1']);
   });
 
+  it('reads the version-3 manifest Codex 0.172 writes', async () => {
+    await bundle(
+      'trace-1-trial-1',
+      'trial-1',
+      JSON.stringify({
+        schema_version: 3,
+        trace_id: '070d2c27-482a-4a28-8814-cbdadf34932d',
+        rollout_id: 'trial-1',
+        root_thread_id: 'trial-1',
+        started_at_unix_ms: 1794545207671,
+        raw_event_log: 'trace.jsonl',
+        payloads_dir: 'payloads',
+      })
+    );
+    const trace = await keep('trial-1');
+    expect(trace.telemetry).toMatchObject({ bundles: 1, files: 2 });
+    expect(await keptBundles(trace)).toEqual(['trace-1-trial-1']);
+  });
+
   it('says when the thread’s bundle has a manifest version it doesn’t read, not that there is no trace', async () => {
     await bundle(
       'future',
       'trial-1',
-      '{"schema_version":3,"root_thread_id":"trial-1"}'
+      '{"schema_version":5,"root_thread_id":"trial-1"}'
     );
     // Another chat's unknown version is not the trial's.
     await bundle(
@@ -345,7 +580,7 @@ describe('keepRolloutTrace', () => {
       telemetry: {
         bundles: 0,
         notKept:
-          "The rollout trace's manifest is a version MST doesn't read (schema_version 3).",
+          "The rollout trace's manifest is a version MST doesn't read (schema_version 5).",
       },
     });
   });

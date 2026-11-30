@@ -7,7 +7,10 @@
  * It copies only directories and regular files MST's user owns, never a hard
  * link (a link to the trial's `config.toml` would otherwise outlive the
  * trial's home), and replaces every credential MST knows for the trial, as
- * the transcript does. It opens each directory (the trace root, each bundle
+ * the transcript does. Codex 0.172 stores payloads in zstd shards. Those are
+ * decompressed, redacted, and written back compressed, so a credential is
+ * replaced in the payload and a compressed byte string is never edited in
+ * place. It opens each directory (the trace root, each bundle
  * and each directory in one) and each file without following a symbolic link
  * at its name. After it lists a directory, and after it reads each file in
  * one, it checks that the directory's path still leads to the directory it
@@ -40,6 +43,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import * as zlib from 'node:zlib';
 import { ARTIFACT_LIMITS } from './allArtifacts.js';
 import {
   redactClientSecretBytes,
@@ -220,6 +224,145 @@ async function readTraceFile(file: string, maxBytes: number): Promise<Buffer> {
   }
 }
 
+/** A zstd frame starts with this magic. Codex 0.172 shards are such frames. */
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+
+/** `u16` id length, then `u64` body length, as Codex writes a shard record. */
+const SHARD_HEADER_BYTES = 10;
+
+/** Codex compresses a shard at level 3 with an 8 MiB window and a checksum. */
+const ZSTD_PARAMS = {
+  [zlib.constants.ZSTD_c_compressionLevel]: 3,
+  [zlib.constants.ZSTD_c_checksumFlag]: 1,
+  [zlib.constants.ZSTD_c_windowLog]: 23,
+};
+
+function isZstd(data: Buffer): boolean {
+  return data.subarray(0, ZSTD_MAGIC.length).equals(ZSTD_MAGIC);
+}
+
+function shardUnreadable(): RolloutTraceError {
+  return new RolloutTraceError(
+    'unsafe',
+    'is a compressed shard MST could not read'
+  );
+}
+
+/** One zstd frame, and how many compressed bytes it occupied. */
+function decompressZstdFrame(
+  data: Buffer,
+  maxBytes: number
+): { plain: Buffer; compressedBytes: number } {
+  if (
+    typeof zlib.zstdDecompressSync !== 'function' ||
+    typeof zlib.zstdCompressSync !== 'function'
+  )
+    throw shardUnreadable();
+  let decoded: { buffer: Buffer; engine: { bytesWritten?: number } };
+  try {
+    decoded = zlib.zstdDecompressSync(data, {
+      info: true,
+      maxOutputLength: maxBytes,
+    }) as unknown as { buffer: Buffer; engine: { bytesWritten?: number } };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE')
+      throw new RolloutTraceError('limit', `is larger than ${maxBytes} bytes`);
+    throw shardUnreadable();
+  }
+  const compressedBytes = decoded.engine.bytesWritten ?? 0;
+  if (compressedBytes <= 0 || compressedBytes > data.length)
+    throw shardUnreadable();
+  return { plain: Buffer.from(decoded.buffer), compressedBytes };
+}
+
+/**
+ * Every frame in `data`, capped at `maxBytes` of plaintext. A trailing frame
+ * that does not decompress is refused: editing the compressed bytes could
+ * corrupt the shard or leave a credential in it.
+ */
+function decompressZstdFrames(data: Buffer, maxBytes: number): Buffer {
+  const parts: Buffer[] = [];
+  let offset = 0;
+  let produced = 0;
+  while (offset < data.length) {
+    if (!isZstd(data.subarray(offset))) throw shardUnreadable();
+    const frame = decompressZstdFrame(
+      data.subarray(offset),
+      maxBytes - produced
+    );
+    parts.push(frame.plain);
+    produced += frame.plain.length;
+    offset += frame.compressedBytes;
+  }
+  return Buffer.concat(parts);
+}
+
+/**
+ * `plain` (one decompressed shard) with `secrets` replaced in each record's
+ * id and body, and the record lengths rewritten. A trailing partial record,
+ * as a shard Codex is still writing has, is redacted as bytes.
+ */
+function redactShardRecords(plain: Buffer, secrets: readonly string[]): Buffer {
+  const parts: Buffer[] = [];
+  let offset = 0;
+  while (plain.length - offset >= SHARD_HEADER_BYTES) {
+    const idLength = plain.readUInt16LE(offset);
+    const bodyLength = Number(plain.readBigUInt64LE(offset + 2));
+    const idStart = offset + SHARD_HEADER_BYTES;
+    const bodyStart = idStart + idLength;
+    const end = bodyStart + bodyLength;
+    if (
+      !Number.isSafeInteger(bodyLength) ||
+      bodyStart < idStart ||
+      end < bodyStart ||
+      end > plain.length
+    )
+      break;
+    const id = redactClientSecretBytes(
+      plain.subarray(idStart, bodyStart),
+      secrets
+    );
+    const body = redactClientSecretBytes(
+      plain.subarray(bodyStart, end),
+      secrets
+    );
+    if (id.length > 0xffff) throw shardUnreadable();
+    const header = Buffer.alloc(SHARD_HEADER_BYTES);
+    header.writeUInt16LE(id.length, 0);
+    header.writeBigUInt64LE(BigInt(body.length), 2);
+    parts.push(header, id, body);
+    offset = end;
+  }
+  if (offset < plain.length)
+    parts.push(redactClientSecretBytes(plain.subarray(offset), secrets));
+  const framed = Buffer.concat(parts);
+  // A credential that crossed a record boundary is still replaced. The
+  // lengths then no longer describe the bytes, which is safe to keep and
+  // unsafe to leave as the credential.
+  const flattened = redactClientSecretBytes(framed, secrets);
+  return flattened.equals(framed) ? framed : flattened;
+}
+
+/**
+ * `data` with `secrets` replaced. A zstd shard (Codex names them `*.zst`) is
+ * decompressed first. Anything else is redacted as the bytes it is.
+ */
+function redactTraceFile(
+  name: string,
+  data: Buffer,
+  secrets: readonly string[],
+  maxBytes: number
+): Buffer {
+  if (!name.endsWith('.zst') && !isZstd(data))
+    return redactClientSecretBytes(data, secrets);
+  if (!isZstd(data)) throw shardUnreadable();
+  const plain = decompressZstdFrames(data, maxBytes);
+  const redacted = redactShardRecords(plain, secrets);
+  if (redacted.length > maxBytes)
+    throw new RolloutTraceError('limit', `is larger than ${maxBytes} bytes`);
+  return zlib.zstdCompressSync(redacted, { params: ZSTD_PARAMS });
+}
+
 /**
  * Copy `bundles` (names of directories in `root`) into a new temporary
  * directory, as `<dir>/codex-rollout-trace/<bundle>/`, with `secrets`
@@ -282,9 +425,13 @@ export async function copyRolloutTrace(
       }
       if (!entry.isFile()) continue;
       const name = at.slice(1).join('/');
-      const data = redactClientSecretBytes(
-        await labelled(name, () => readTraceFile(from, limits.fileBytes)),
-        secrets
+      const data = await labelled(name, async () =>
+        redactTraceFile(
+          entry.name,
+          await readTraceFile(from, limits.fileBytes),
+          secrets,
+          limits.fileBytes
+        )
       );
       // The file it read is in the directory it opened.
       await labelled(dirName, () => checkTraceDir(source, id));
@@ -328,10 +475,11 @@ const MAX_MANIFEST_BYTES = 64 * 1024;
 
 /**
  * The manifest versions MST reads. Each names the bundle's root thread as
- * `root_thread_id`: Codex 0.163 writes version 1, and 0.167 writes version 2,
- * which adds `rollout_id`, `raw_event_log` and `payloads_dir`.
+ * `root_thread_id`: Codex 0.163 writes version 1, 0.167 writes version 2
+ * (`rollout_id`, `raw_event_log`, `payloads_dir`), and 0.172 writes version 3,
+ * whose payloads are zstd shards.
  */
-const MANIFEST_VERSIONS: ReadonlySet<unknown> = new Set([1, 2]);
+const MANIFEST_VERSIONS: ReadonlySet<unknown> = new Set([1, 2, 3]);
 
 /**
  * Whether the bundle `dir` is the trial's: it has a `manifest.json` and,
