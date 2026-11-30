@@ -2,6 +2,44 @@
 
 
 
+
+## v2.0.0-rc.5 (2026-11-30)
+
+#### :boom: Breaking Change
+* [#626](https://github.com/gleanwork/mcp-server-tester/pull/626) feat(cli)!: run client setup and recovery through mst clients ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+
+#### :rocket: Enhancement
+* [#627](https://github.com/gleanwork/mcp-server-tester/pull/627) fix(cowork): recover owned desktops after reset scan timeouts ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#625](https://github.com/gleanwork/mcp-server-tester/pull/625) feat(cli): make mst clients and mst judges readable ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#578](https://github.com/gleanwork/mcp-server-tester/pull/578) feat(evals): keep ChatGPT Work native rollout traces ([@jay-zhang-glean](https://github.com/jay-zhang-glean))
+* [#620](https://github.com/gleanwork/mcp-server-tester/pull/620) feat(evals): add agent-desktop as an opt-in desktop transport with read-only parity checks ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#593](https://github.com/gleanwork/mcp-server-tester/pull/593) Allow safe comparisons across stopped-write modes ([@aurelia-wang-glean](https://github.com/aurelia-wang-glean))
+
+#### :bug: Bug Fix
+* [#634](https://github.com/gleanwork/mcp-server-tester/pull/634) fix(cowork): preapprove verified reads on owned Linux workers ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#630](https://github.com/gleanwork/mcp-server-tester/pull/630) fix(ci): fail on a changed file with no coverage, and run the coverage scripts through tsx ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#624](https://github.com/gleanwork/mcp-server-tester/pull/624) fix(cowork): recover from Linux desktop reset failures ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#609](https://github.com/gleanwork/mcp-server-tester/pull/609) fix(auth): keep a saved grant unless the server rejects it ([@moses-lee-glean](https://github.com/moses-lee-glean))
+
+#### :memo: Documentation
+* [#621](https://github.com/gleanwork/mcp-server-tester/pull/621) docs: one page for how MST works, and no design proposals left in the docs ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#619](https://github.com/gleanwork/mcp-server-tester/pull/619) docs(adr): ADR 0017 keeps both transports until a move is proven ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#617](https://github.com/gleanwork/mcp-server-tester/pull/617) docs(adr): propose ADR 0017, one automation for every desktop client ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+
+#### :house: Internal
+* [#623](https://github.com/gleanwork/mcp-server-tester/pull/623) ci: warn when a pull request changes a page's code and not the page ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#622](https://github.com/gleanwork/mcp-server-tester/pull/622) test: fail when the docs stop matching the code ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#628](https://github.com/gleanwork/mcp-server-tester/pull/628) ci: fail pull requests whose changed lines in src/ no test runs ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#605](https://github.com/gleanwork/mcp-server-tester/pull/605) test(repo): fail on another language, a second package and core imports of product code ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+* [#618](https://github.com/gleanwork/mcp-server-tester/pull/618) refactor(evals): put the Linux desktop transport behind an interface no product owns ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+
+#### Committers: 5
+- Aurelia Wang ([@aurelia-wang-glean](https://github.com/aurelia-wang-glean))
+- Jay Zhang ([@jay-zhang-glean](https://github.com/jay-zhang-glean))
+- Moses Lee ([@moses-lee-glean](https://github.com/moses-lee-glean))
+- Steve Calvert ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+- [@haowei-zhang-glean](https://github.com/haowei-zhang-glean)
+
 ## v2.0.0-rc.4 (2026-11-20)
 
 #### :rocket: Enhancement
