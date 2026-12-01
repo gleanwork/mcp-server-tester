@@ -463,10 +463,23 @@ export class AtspiBus {
       member: 'GetActions',
     });
     if (!Array.isArray(value) || value.length > 64) throw invalid();
-    return value.map((entry: unknown) => {
-      if (!Array.isArray(entry) || entry.length !== 3) throw invalid();
-      return string(entry[0]);
-    });
+    return Promise.all(
+      value.map(async (entry: unknown, index: number) => {
+        if (!Array.isArray(entry) || entry.length !== 3) throw invalid();
+        const name = string(entry[0]);
+        if (name) return name;
+        // Some Electron bridges omit names in GetActions but expose them by index.
+        return string(
+          await this.call({
+            ...ref,
+            interface: ATSPI_ACTION,
+            member: 'GetName',
+            signature: 'i',
+            body: [index],
+          })
+        );
+      })
+    );
   }
 
   /** One DoAction. Its reply is the app's acknowledgement, never retried. */
