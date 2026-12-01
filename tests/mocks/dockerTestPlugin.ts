@@ -36,17 +36,17 @@ export default {
     /**
      * A desktop client whose session can't open, as a Cowork desktop that
      * didn't come back: DT_UNAVAILABLE=first in a shard's first container,
-     * DT_UNAVAILABLE=always in every container.
+     * DT_UNAVAILABLE=always in every container. DT_UNAVAILABLE=stop opens,
+     * then stops the session after the first case in a shard's first
+     * container, as a desktop whose reset failed.
      */
     unavailable: {
       schema: z.object({ type: z.string() }).passthrough(),
       evidence: 'structured',
       async open() {
         const mode = process.env.DT_UNAVAILABLE;
-        if (
-          mode === 'always' ||
-          (mode === 'first' && !os.homedir().includes('-retry'))
-        )
+        const first = !os.homedir().includes('-retry');
+        if (mode === 'always' || (mode === 'first' && first))
           throw new ClientUnavailableError("the desktop didn't come back");
         return {
           async run(trial) {
@@ -55,7 +55,10 @@ export default {
                 finalText: `answered: ${trial.input.prompt}`,
                 events: [],
               },
-              continuation: 'continue' as const,
+              continuation:
+                mode === 'stop' && first
+                  ? ('stop' as const)
+                  : ('continue' as const),
             };
           },
           async reset() {},

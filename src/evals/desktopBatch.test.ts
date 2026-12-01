@@ -425,10 +425,26 @@ describe('runDesktopBatch', () => {
         throw new Error(`reset refused with ${SECRET}`);
       },
     });
-    const results = await runDesktopBatch(client, requests(3));
+    const reported: Array<[number, ClientRunResult]> = [];
+    const results = await runDesktopBatch(
+      client,
+      requests(3),
+      async (index, result) => {
+        reported.push([index, result]);
+      }
+    );
     expect(client.events).toEqual(['prepare', 'case 1', 'dispose session']);
     // The first reset and both retries.
     expect(resets).toBe(3);
+    // Each blocked trial is reported when it's blocked, redacted.
+    expect(reported.map(([index]) => index)).toEqual([0, 1, 2]);
+    for (const [, result] of reported.slice(1)) {
+      expect(result.telemetry?.caseExecution).toEqual({
+        status: 'not-submitted',
+        continuation: 'blocked',
+      });
+      expect(result.error).not.toContain(SECRET);
+    }
     for (const result of results.slice(1)) {
       expect(result.error).toMatch(
         /^Not submitted because the Fake app could not be reset after an earlier failed case: /
@@ -501,7 +517,7 @@ describe('runDesktopBatch', () => {
     }
   });
 
-  it('reports a stop result but never acquires or submits later cases', async () => {
+  it('reports a stop result and the cases it blocked, but never acquires or submits them', async () => {
     const client = fakeClient({
       async runCase(_session, request) {
         client.events.push('case');
@@ -517,7 +533,7 @@ describe('runDesktopBatch', () => {
       expect(result.error).toContain('session stopped');
     }
     expect(client.events).toEqual(['prepare', 'case', 'dispose session']);
-    expect(report).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledTimes(3);
     expect(acquire).toHaveBeenCalledOnce();
   });
 
@@ -612,7 +628,7 @@ describe('runDesktopBatch', () => {
     );
   });
 
-  it('reports only the cases that ran', async () => {
+  it('reports the cases that ran, and the ones it blocked as not sent', async () => {
     const reported: number[] = [];
     await runDesktopBatch(
       fakeClient({
@@ -629,7 +645,8 @@ describe('runDesktopBatch', () => {
         reported.push(index);
       }
     );
-    expect(reported).toEqual([0]);
+    // No reset: the first case's `reset` blocks the other two.
+    expect(reported).toEqual([0, 1, 2]);
   });
 
   it('stops submitting when a platform has no reset', async () => {

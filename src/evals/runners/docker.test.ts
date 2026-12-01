@@ -707,7 +707,30 @@ describe('a run in docker (a fake Docker CLI)', () => {
       `${name}-retry-kept`,
     ]);
     expect(log.mock.calls.flat().join(' ')).toContain(
-      'no trial was sent. Retrying once in a new container'
+      'trial(s) were never sent; running them on a new machine'
+    );
+  }, 60_000);
+
+  it('runs the trials a shard never sent after its desktop stopped in a new container, keeping the answers it had', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { dir, configPath, calls } = await fixture(
+      { DT_UNAVAILABLE: 'stop' },
+      undefined,
+      'dt/client/unavailable'
+    );
+    const result = await runEval({
+      configPath,
+      rootDir: dir,
+      outputDir: path.join(dir, 'out'),
+      runner: 'docker',
+      runnerOptions: { image: 'mst-test:1' },
+      report: false,
+    });
+    expect(result.summary.metrics).toMatchObject({ passed: 3, total: 3 });
+    const runs = (await calls()).filter((call) => call.args[0] === 'run');
+    expect(runs).toHaveLength(2);
+    expect(log.mock.calls.flat().join(' ')).toContain(
+      '2 trial(s) were never sent; running them on a new machine'
     );
   }, 60_000);
 

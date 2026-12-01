@@ -34,7 +34,7 @@ import {
 } from '../desktopUi/automation.js';
 import { machineRunner } from './channel.js';
 import { readShardBundle } from './protocol.js';
-import { noTrialSubmitted } from './unsubmittedShard.js';
+import { holdsUnsentTrial } from './unsentTrials.js';
 import { stageInstalledPackage } from './installedPackage.js';
 import {
   formatMemory,
@@ -965,11 +965,9 @@ function openDocker(
       );
     return swept.get(id)!;
   };
-  // Desktop shards whose worker sent no trial (`noTrialSubmitted`), those
-  // whose container couldn't be stopped or removed, and the second attempts.
-  const unsubmitted = new WeakSet<ShardSpec>();
-  const unreleased = new WeakSet<ShardSpec>();
-  const replacements = new WeakSet<ShardSpec>();
+  // Shards (`runId:index`) whose container still holds its host: one that
+  // couldn't be stopped or removed gets no second run on a new container.
+  const unreleased = new Set<string>();
 
   async function provision(
     shard: ShardSpec,
@@ -1019,9 +1017,15 @@ function openDocker(
         signal,
         client
       );
-    const dockerContext = await pool.acquire(signal);
     const baseName = containerName(shard.runId, shard.index);
-    const name = replacements.has(shard) ? `${baseName}-retry` : baseName;
+    const shardKey = `${shard.runId}:${shard.index}`;
+    const retry = (shard.attempt ?? 1) > 1;
+    if (retry && unreleased.has(shardKey))
+      throw new Error(
+        `Container ${baseName} couldn't be stopped or removed, so it may still hold its Docker host: not running the shard's unsent trials on a new one.`
+      );
+    const dockerContext = await pool.acquire(signal);
+    const name = retry ? `${baseName}-retry` : baseName;
     let refresh: NodeJS.Timeout | undefined;
     // Aborted when the container goes, so a refresh in flight stops too.
     const container = new AbortController();
@@ -1241,11 +1245,11 @@ function openDocker(
         async dispose({ keep }) {
           return (disposing ??= (async () => {
             // The shard's results are copied back before its machine goes.
-            const sentNothing =
-              !deferredDesktop &&
+            // Trials it never sent run next on a new container (ADR 0018).
+            const rerun =
+              !retry &&
               !signal.aborted &&
-              (await noTrialSubmitted(shard.resultsDir));
-            if (sentNothing) unsubmitted.add(shard);
+              (await holdsUnsentTrial(shard.resultsDir));
             try {
               stopRefresh();
               try {
@@ -1269,9 +1273,9 @@ function openDocker(
                   );
                 releaseContainer(dockerContext, name);
                 const keptName = renamed ? kept : name;
-                if (sentNothing) {
+                if (rerun) {
                   // Retain the filesystem, but release Cowork's host-wide
-                  // vsock port before the shard's retry needs a context.
+                  // vsock port before the shard's rerun needs a context.
                   await dockerOk(
                     dockerContext,
                     ['stop', '--time', '10', keptName],
@@ -1284,9 +1288,9 @@ function openDocker(
                     `[mst] kept container ${keptName}: docker ${dockerContext ? `--context ${dockerContext} ` : ''}exec -it -u ${USER} ${keptName} bash`
                   );
                 }
-              } else await remove(sentNothing ? true : undefined);
+              } else await remove(rerun ? true : undefined);
             } catch (error) {
-              unreleased.add(shard);
+              if (rerun) unreleased.add(shardKey);
               throw error;
             } finally {
               pool.release(dockerContext);
@@ -1320,31 +1324,7 @@ function openDocker(
       }
     }
   }
-  const runner = machineRunner(context, provision);
-
-  return {
-    ...runner,
-    async runShard(shard, events, signal) {
-      const outcome = await runner.runShard(shard, events, signal);
-      // Only a worker that finished can say it sent nothing: one that died
-      // may have sent a trial it never recorded.
-      if (
-        !outcome.ok ||
-        outcome.cancelled ||
-        signal.aborted ||
-        !unsubmitted.has(shard) ||
-        unreleased.has(shard) ||
-        replacements.has(shard)
-      )
-        return outcome;
-      console.error(
-        `[mst] shard ${shard.index + 1}/${shard.count}: its client was unavailable and no trial was sent. Retrying once in a new container.`
-      );
-      const replacement = { ...shard };
-      replacements.add(replacement);
-      return runner.runShard(replacement, events, signal);
-    },
-  };
+  return machineRunner(context, provision);
 }
 
 /**

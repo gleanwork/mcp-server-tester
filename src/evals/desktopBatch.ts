@@ -458,7 +458,8 @@ export async function openDesktopSession<Session>(
 
 /**
  * Runs a desktop batch under the rules above. `reportResult` (the batch
- * context's) receives a redacted copy of each case's result as it finishes.
+ * context's) receives a redacted copy of each case's result as it finishes,
+ * and of each case the batch blocks, as not sent, when it blocks it.
  */
 export async function runDesktopBatch<Session>(
   adapter: DesktopClientAdapter<Session>,
@@ -664,7 +665,10 @@ async function runSessionBatch(
       }
       if (blocked) {
         // Without an app in a known state, nothing can be sent safely.
-        results.push(notSubmitted(blocked));
+        const result = notSubmitted(blocked);
+        results.push(result);
+        // Reported now: a worker that dies later still says it wasn't sent.
+        await reportResult?.(index, redactedClientRun(result, secrets));
         continue;
       }
       await acquire?.(index);
