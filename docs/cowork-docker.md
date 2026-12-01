@@ -79,6 +79,8 @@ Options (`--runner-option key=value`):
 
 **One container per Docker host at a time.** Claude Desktop's VM service listens on a fixed vsock port for the whole host, and containers don't separate vsock. So two Claude Desktop containers can't run on one Docker host. To run shards side by side, give each its own host: several Colima VMs on a Mac, or remote Docker hosts, listed in `contexts`. With more shards than contexts, the extra shards wait for a free context. A plugin runner that creates its own hosts (VMs, say) can hand their contexts to this one: see `dockerRunner` in [the evaluation framework](./evaluation-framework.md#plugins).
 
+**Recovery before the first trial.** If the stock Cowork worker reports its identity and exits with code `1` before requesting a trial or returning a result, MST retries that shard once in a fresh container. When `keep` retains the failed container, MST stops it before reusing its Docker host. If a trial could already have been submitted, use [`mst run --resume`](./cli.md#run---run-an-eval-config) to recover incomplete collection.
+
 ### Memory and CPUs
 
 `shards` decides how a run's cases are split, not how much memory it uses. MST reads each context's memory and CPUs (`docker info`), and limits each container to its share:
