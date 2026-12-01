@@ -566,6 +566,47 @@ describe('runDesktopBatch', () => {
     expect(await exists(leasePath())).toBe(false);
   });
 
+  it('reports the cases after one that threw as not sent before it diagnoses', async () => {
+    const client = fakeClient({
+      async runCase(_session, request, index) {
+        client.events.push(`case ${index + 1}`);
+        if (index === 1) throw new Error('collector crashed');
+        return ok(request.caseId);
+      },
+      async diagnose() {
+        client.events.push('diagnose');
+      },
+    });
+    const results = await runDesktopBatch(
+      client,
+      requests(4),
+      async (index, result) => {
+        client.events.push(`report ${index}`);
+        // An early report that fails still leaves the trial in the results.
+        if (index === 3) throw new Error('disk full');
+        expect(result.diagnostics).toEqual(
+          index === 0 ? undefined : { failureKind: 'not-submitted' }
+        );
+      }
+    );
+    expect(client.events).toEqual([
+      'prepare',
+      'case 1',
+      'report 0',
+      'case 2',
+      'report 2',
+      'report 3',
+      'diagnose',
+      'dispose session',
+    ]);
+    expect(results.map((result) => result.diagnostics?.failureKind)).toEqual([
+      undefined,
+      'process',
+      'not-submitted',
+      'not-submitted',
+    ]);
+  });
+
   it('reports each case that ran as it finishes, redacted', async () => {
     const reported: Array<[number, ClientRunResult]> = [];
     const client = fakeClient({
