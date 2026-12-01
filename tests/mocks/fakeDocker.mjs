@@ -142,6 +142,13 @@ if (command === 'image') {
   // Nothing logged.
 } else if (command === 'cp') {
   const [from, to] = rest;
+  if (
+    process.env.FAKE_DOCKER_DROP_RESULTS &&
+    /^[^/:]+:.*\/results\/\.$/.test(from)
+  ) {
+    fs.rmSync(to, { recursive: true, force: true });
+    fail('The worker results could not be copied.');
+  }
   const resolve = (value) => {
     const match = /^([^/:]+):(.*)$/.exec(value);
     return match ? path.join(containerRoot(match[1]), match[2]) : value;
@@ -227,7 +234,123 @@ if (command === 'image') {
     if (startup === 'transport') process.exit(255);
     fail(`Cowork's VM wasn't ready within 840 s in ${name}`);
   }
-  if (argv[0] === 'mst' && outOfMemory(name)) {
+  const reset = process.env.FAKE_DOCKER_COWORK_RESET_FAILURE;
+  if (argv[0] === 'mst' && argv[1] === 'collect' && reset) {
+    const { mst, batches } = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          inside(name, argv[argv.indexOf('--bundle') + 1]),
+          'bundle.json'
+        ),
+        'utf8'
+      )
+    );
+    const keys = batches.flatMap(({ variant, requests }) =>
+      requests.map(({ caseId, trial }) => ({
+        variant: variant.name,
+        caseId,
+        trial,
+      }))
+    );
+    const continuation = name.endsWith('-continuation');
+    fs.appendFileSync(
+      path.join(ROOT, 'collection-bundles.jsonl'),
+      JSON.stringify(keys) + '\n'
+    );
+    const emit = (message) =>
+      process.stdout.write(JSON.stringify(message) + '\n');
+    emit({
+      type: 'hello',
+      protocol: 'mst.shard/v1',
+      mst,
+      platform: 'linux',
+      client: { name: 'cowork' },
+    });
+    const results = inside(name, argv[argv.indexOf('--results') + 1]);
+    fs.mkdirSync(path.join(results, '0'), { recursive: true });
+    if (continuation && reset === 'replacement-exits') {
+      process.stderr.write('Replacement desktop could not start.\n');
+      process.exitCode = 1;
+    } else {
+      let infra = 0;
+      let collected = 0;
+      for (const [index, key] of keys.entries()) {
+        const skipped = continuation ? reset === 'always' : index >= 3;
+        const uncertain = !continuation && index === 2;
+        if (!continuation && index === 3) {
+          if (reset === 'missing') continue;
+          if (reset === 'acquired') emit({ type: 'acquire', key });
+        }
+        const result = skipped
+          ? {
+              finalText: '',
+              events: [],
+              error: continuation
+                ? 'Replacement reset failed'
+                : 'Original reset failed',
+              diagnostics: { failureKind: 'not-submitted' },
+              ...(reset === 'unmarked'
+                ? {}
+                : { telemetry: { desktopResetRecoveryFailed: true } }),
+            }
+          : uncertain
+            ? {
+                finalText: '',
+                events: [],
+                error: 'Submission uncertain',
+                diagnostics: { failureKind: 'process' },
+              }
+            : {
+                finalText: continuation
+                  ? 'answered on replacement'
+                  : 'answered on original',
+                events: [],
+              };
+        if (skipped || uncertain) infra++;
+        else collected++;
+        const relative = `0/${index}.json`;
+        fs.writeFileSync(
+          path.join(results, relative),
+          JSON.stringify({
+            format: 'mst.shard/v1',
+            kind: 'client-result',
+            key,
+            result,
+          })
+        );
+        emit({
+          type: 'trial',
+          key,
+          status: skipped || uncertain ? 'infra' : 'collected',
+          path: relative,
+        });
+      }
+      if (reset === 'unmarked')
+        fs.writeFileSync(path.join(results, '0', '999.json'), '{');
+      if (continuation && reset === 'missing') {
+        // A stray result from outside this attempt must not replace a prior answer.
+        const key = { ...keys[0], caseId: 'case-0' };
+        const relative = `0/${keys.length}.json`;
+        fs.writeFileSync(
+          path.join(results, relative),
+          JSON.stringify({
+            format: 'mst.shard/v1',
+            kind: 'client-result',
+            key,
+            result: { finalText: 'unexpected duplicate answer', events: [] },
+          })
+        );
+        emit({ type: 'trial', key, status: 'collected', path: relative });
+      }
+      emit({
+        type: 'done',
+        collected,
+        infra,
+        cancelled: false,
+        cleanup: 'ok',
+      });
+    }
+  } else if (argv[0] === 'mst' && outOfMemory(name)) {
     // The kernel killed the worker: out of the container's memory.
     process.stderr.write('Killed\n');
     process.exit(137);

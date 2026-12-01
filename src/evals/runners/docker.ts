@@ -33,7 +33,14 @@ import {
   DESKTOP_AUTOMATION_ENV,
 } from '../desktopUi/automation.js';
 import { machineRunner } from './channel.js';
-import { readShardBundle } from './protocol.js';
+import { readClientResult, readShardBundle } from './protocol.js';
+import { canRetryAfterDesktopReset } from '../desktopResetRecovery.js';
+import {
+  acceptsDesktopContinuation,
+  desktopContinuations,
+  releasedAfterDesktopReset,
+  type DesktopContinuationReservation,
+} from './desktopContinuation.js';
 import { stageInstalledPackage } from './installedPackage.js';
 import {
   formatMemory,
@@ -58,6 +65,7 @@ import {
 import type {
   RunnerContext,
   RunnerDefinition,
+  ShardEvents,
   Machine,
   ShardSpec,
   ShardWork,
@@ -419,6 +427,23 @@ export function gradeContainerPrepareArgs(
         RUN_DIR,
         TOKENS_DIR,
       ];
+}
+
+/** The final copy may hold evidence that the worker never announced. */
+async function hasUnsubmittedAfterDesktopReset(
+  resultsDir: string
+): Promise<boolean> {
+  const files = await fs
+    .readdir(resultsDir, { recursive: true })
+    .catch(() => []);
+  for (const file of files) {
+    if (!/^\d+[\\/]\d+\.json$/.test(file)) continue;
+    const record = await readClientResult(path.join(resultsDir, file)).catch(
+      () => undefined
+    );
+    if (record && canRetryAfterDesktopReset(record.result)) return true;
+  }
+  return false;
 }
 
 /** A container name for a shard: Docker allows `[a-zA-Z0-9][a-zA-Z0-9_.-]`. */
@@ -972,6 +997,8 @@ function openDocker(
   type StartupAttempt = {
     cowork: boolean;
     sawTrialActivity: boolean;
+    sawInfrastructure: boolean;
+    reservation?: DesktopContinuationReservation;
     exitCode?: number;
     cleanupFailed?: boolean;
   };
@@ -1039,10 +1066,21 @@ function openDocker(
         signal,
         client
       );
-    const dockerContext = await pool.acquire(signal);
+    const continuation = desktopContinuations.get(shard);
+    signal.throwIfAborted();
+    const dockerContext = continuation
+      ? continuation.context
+      : await pool.acquire(signal);
     const baseName = containerName(shard.runId, shard.index);
-    const name = replacements.has(shard) ? `${baseName}-retry` : baseName;
+    const name = continuation
+      ? `${baseName}-continuation`
+      : replacements.has(shard)
+        ? `${baseName}-retry`
+        : baseName;
     const attempt = attempts.get(shard);
+    const releaseContext = () => {
+      if (!continuation && !attempt?.reservation) pool.release(dockerContext);
+    };
     let refresh: NodeJS.Timeout | undefined;
     // Aborted when the container goes, so a refresh in flight stops too.
     const container = new AbortController();
@@ -1272,6 +1310,14 @@ function openDocker(
             const failedAttempt = failedBeforeTrial(attempt) ? attempt : null;
             try {
               stopRefresh();
+              const stoppedAfterReset =
+                attempt?.cowork === true &&
+                acceptsDesktopContinuation.has(shard) &&
+                !signal.aborted &&
+                (attempt.sawInfrastructure || attempt.exitCode !== 0) &&
+                (await hasUnsubmittedAfterDesktopReset(shard.resultsDir));
+              const mustRelease =
+                failedAttempt || stoppedAfterReset || continuation;
               try {
                 await cleanRuntime();
               } catch (error) {
@@ -1293,7 +1339,7 @@ function openDocker(
                   );
                 releaseContainer(dockerContext, name);
                 const keptName = renamed ? kept : name;
-                if (failedAttempt && !signal.aborted) {
+                if (mustRelease && !signal.aborted) {
                   // Retain the filesystem, but release Cowork's host-wide
                   // vsock port before returning this context to the pool.
                   await dockerOk(
@@ -1308,12 +1354,18 @@ function openDocker(
                     `[mst] kept container ${keptName}: docker ${dockerContext ? `--context ${dockerContext} ` : ''}exec -it -u ${USER} ${keptName} bash`
                   );
                 }
-              } else await remove(failedAttempt ? true : undefined);
+              } else await remove(mustRelease ? true : undefined);
+              if (attempt && stoppedAfterReset && !continuation) {
+                attempt.reservation = {
+                  context: dockerContext,
+                  release: () => pool.release(dockerContext),
+                };
+              }
             } catch (error) {
               if (failedAttempt) failedAttempt.cleanupFailed = true;
               throw error;
             } finally {
-              pool.release(dockerContext);
+              releaseContext();
             }
           })());
         },
@@ -1340,41 +1392,56 @@ function openDocker(
       try {
         return await removeAfterFailure(remove, failure);
       } finally {
-        pool.release(dockerContext);
+        releaseContext();
       }
     }
   }
   const runner = machineRunner(context, provision);
 
   if (client !== 'cowork' || deferredDesktop) return runner;
+  async function runAttempt(
+    shard: ShardSpec,
+    events: ShardEvents,
+    signal: AbortSignal
+  ) {
+    const attempt: StartupAttempt = {
+      cowork: false,
+      sawTrialActivity: false,
+      sawInfrastructure: false,
+    };
+    attempts.set(shard, attempt);
+    const outcome = await runner.runShard(
+      shard,
+      {
+        ...events,
+        progress(event) {
+          if (event.type === 'hello')
+            attempt.cowork = event.client === 'cowork';
+          if (event.type === 'trial') {
+            attempt.sawTrialActivity = true;
+            if (event.status === 'infra') attempt.sawInfrastructure = true;
+          }
+          events.progress(event);
+        },
+        async acquire(key) {
+          attempt.sawTrialActivity = true;
+          await events.acquire?.(key);
+        },
+      },
+      signal
+    );
+    if (attempt.reservation)
+      releasedAfterDesktopReset.set(outcome, attempt.reservation);
+    return { outcome, attempt };
+  }
   return {
     ...runner,
     async runShard(shard, events, signal) {
       if (shard.work !== 'collect')
         return runner.runShard(shard, events, signal);
-      const attempt: StartupAttempt = {
-        cowork: false,
-        sawTrialActivity: false,
-      };
-      attempts.set(shard, attempt);
-      const outcome = await runner.runShard(
-        shard,
-        {
-          ...events,
-          progress(event) {
-            if (event.type === 'hello')
-              attempt.cowork = event.client === 'cowork';
-            if (event.type === 'trial') attempt.sawTrialActivity = true;
-            events.progress(event);
-          },
-          async acquire(key) {
-            attempt.sawTrialActivity = true;
-            await events.acquire?.(key);
-          },
-        },
-        signal
-      );
+      const { outcome, attempt } = await runAttempt(shard, events, signal);
       if (
+        desktopContinuations.has(shard) ||
         outcome.ok ||
         outcome.cancelled ||
         signal.aborted ||
@@ -1391,7 +1458,13 @@ function openDocker(
       );
       const replacement = { ...shard };
       replacements.add(replacement);
-      const retried = await runner.runShard(replacement, events, signal);
+      if (acceptsDesktopContinuation.has(shard))
+        acceptsDesktopContinuation.add(replacement);
+      const { outcome: retried } = await runAttempt(
+        replacement,
+        events,
+        signal
+      );
       if (!retried.ok && outcome.reason)
         retried.reason = [outcome.reason, retried.reason]
           .filter(Boolean)
