@@ -172,61 +172,6 @@ if (command === 'image') {
       process.exit(2);
     }
   }
-  const startup = process.env.FAKE_DOCKER_COWORK_STARTUP_FAILURE;
-  if (
-    argv[0] === 'mst' &&
-    argv[1] === 'collect' &&
-    startup &&
-    (!name.endsWith('-retry') || startup === 'always')
-  ) {
-    const { mst, batches } = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          inside(name, argv[argv.indexOf('--bundle') + 1]),
-          'bundle.json'
-        ),
-        'utf8'
-      )
-    );
-    const key = {
-      variant: batches[0].variant.name,
-      caseId: batches[0].requests[0].caseId,
-      trial: batches[0].requests[0].trial,
-    };
-    const emit = (message) =>
-      process.stdout.write(`${JSON.stringify(message)}\n`);
-    emit({
-      type: 'hello',
-      protocol: 'mst.shard/v1',
-      mst,
-      platform: 'linux',
-      client: { name: 'cowork' },
-    });
-    if (startup === 'acquired') {
-      emit({ type: 'acquire', key });
-      for await (const chunk of process.stdin) {
-        if (chunk.toString().includes('"type":"granted"')) break;
-      }
-    }
-    if (startup === 'record') {
-      const results = inside(name, argv[argv.indexOf('--results') + 1]);
-      fs.mkdirSync(path.join(results, '0'), { recursive: true });
-      fs.writeFileSync(
-        path.join(results, '0', '0.json'),
-        JSON.stringify({
-          format: 'mst.shard/v1',
-          kind: 'client-result',
-          key,
-          result: {
-            finalText: 'answered before the channel closed',
-            events: [],
-          },
-        })
-      );
-    }
-    if (startup === 'transport') process.exit(255);
-    fail(`Cowork's VM wasn't ready within 840 s in ${name}`);
-  }
   if (argv[0] === 'mst' && outOfMemory(name)) {
     // The kernel killed the worker: out of the container's memory.
     process.stderr.write('Killed\n');

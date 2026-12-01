@@ -25,6 +25,7 @@ import {
   type LinuxReadPolicies,
 } from './linuxReadPolicy.js';
 import { installedDebApp } from '../installedApp.js';
+import { ClientUnavailableError } from '../clientUnavailable.js';
 import { DESKTOP_AUTOMATION_ENV } from '../desktopUi/automation.js';
 import { holdAccessibilityClient } from '../desktopUi/heldAccessibilityClient.js';
 import { linuxCoworkAutomation } from './linuxAutomation.js';
@@ -1173,10 +1174,18 @@ const coworkLinuxThirdParty: CoworkDesktop = {
       revokeReads = hasLinuxReadGrants(readPolicies);
       if (owned && ownedDesktopSettings.get(settingsFile) !== ownedText) {
         ownedDesktopSettings.delete(settingsFile);
-        await restartDesktop(env.MST_DESKTOP_RESTART!, {
-          ...process.env,
-          ...env,
-        });
+        try {
+          await restartDesktop(env.MST_DESKTOP_RESTART!, {
+            ...process.env,
+            ...env,
+          });
+        } catch (error) {
+          // No trial was sent: each is recorded as not submitted.
+          throw new ClientUnavailableError(
+            error instanceof Error ? error.message : String(error),
+            { cause: error }
+          );
+        }
         ownedDesktopSettings.set(settingsFile, ownedText!);
       }
       await checkAndProbe();
