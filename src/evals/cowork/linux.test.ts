@@ -35,6 +35,7 @@ import type * as ChildProcess from 'node:child_process';
 import type * as FsPromises from 'node:fs/promises';
 import type { EvalConfig } from '../evalConfig.js';
 import type { MCPConfig } from '../../config/mcpConfig.js';
+import { ClientUnavailableError } from '../clientUnavailable.js';
 import { runDesktopBatch } from '../desktopBatch.js';
 
 // Never write system files in a test. Route only the packaged image paths to
@@ -1751,14 +1752,16 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
     }
   });
 
-  it('fails the variant and restores the settings when both restarts fail', async () => {
+  it('reports the desktop unavailable and restores the settings when both restarts fail', async () => {
     const stderr = vi
       .spyOn(process.stderr, 'write')
       .mockImplementation(() => true);
     try {
       child.responses.push({ failed: true }, { failed: true });
       const { file, original, lifecycle } = await prepareOwned();
-      await expect(lifecycle).rejects.toThrow(
+      const error = await lifecycle.catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(ClientUnavailableError);
+      expect((error as Error).message).toMatch(
         /failed after MST wrote the variant settings, 2 times/
       );
       expect(child.exec.mock.calls.map((call) => String(call[0]))).toEqual([

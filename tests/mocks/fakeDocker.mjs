@@ -129,7 +129,14 @@ if (command === 'image') {
   const [from, to] = rest;
   if (!fs.existsSync(containerRoot(from))) fail(`No such container: ${from}`);
   fs.renameSync(containerRoot(from), containerRoot(to));
+} else if (command === 'stop') {
+  if (process.env.FAKE_DOCKER_STOP_ERROR)
+    fail('Docker could not stop the container');
+  const root = containerRoot(rest.at(-1));
+  fs.writeFileSync(path.join(root, 'stopped'), '');
 } else if (command === 'rm') {
+  if (process.env.FAKE_DOCKER_REMOVE_ERROR)
+    fail('Docker could not remove the container');
   fs.rmSync(containerRoot(rest.at(-1)), { recursive: true, force: true });
 } else if (command === 'logs') {
   // Nothing logged.

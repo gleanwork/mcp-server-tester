@@ -28,7 +28,7 @@ import {
  * The transcript for a request whose client was unavailable: an infrastructure
  * failure that says why, so the run keeps its other results.
  */
-function batchFailure(client: string, reason: string): ClientRunResult {
+export function batchFailure(client: string, reason: string): ClientRunResult {
   return {
     finalText: '',
     events: [],

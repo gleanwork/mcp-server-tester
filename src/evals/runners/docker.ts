@@ -34,6 +34,7 @@ import {
 } from '../desktopUi/automation.js';
 import { machineRunner } from './channel.js';
 import { readShardBundle } from './protocol.js';
+import { noTrialSubmitted } from './unsubmittedShard.js';
 import { stageInstalledPackage } from './installedPackage.js';
 import {
   formatMemory,
@@ -59,6 +60,7 @@ import type {
   RunnerContext,
   RunnerDefinition,
   Machine,
+  ShardSpec,
   ShardWork,
   WorkerChannel,
 } from '../evalFrameworkTypes.js';
@@ -963,7 +965,16 @@ function openDocker(
       );
     return swept.get(id)!;
   };
-  return machineRunner(context, async (shard, signal): Promise<Machine> => {
+  // Desktop shards whose worker sent no trial (`noTrialSubmitted`), those
+  // whose container couldn't be stopped or removed, and the second attempts.
+  const unsubmitted = new WeakSet<ShardSpec>();
+  const unreleased = new WeakSet<ShardSpec>();
+  const replacements = new WeakSet<ShardSpec>();
+
+  async function provision(
+    shard: ShardSpec,
+    signal: AbortSignal
+  ): Promise<Machine> {
     if (shard.work === 'grade') {
       // No VM, so no host-wide vsock port: grade shards share contexts.
       const dockerContext = await gradePool.acquire(signal);
@@ -1009,7 +1020,8 @@ function openDocker(
         client
       );
     const dockerContext = await pool.acquire(signal);
-    const name = containerName(shard.runId, shard.index);
+    const baseName = containerName(shard.runId, shard.index);
+    const name = replacements.has(shard) ? `${baseName}-retry` : baseName;
     let refresh: NodeJS.Timeout | undefined;
     // Aborted when the container goes, so a refresh in flight stops too.
     const container = new AbortController();
@@ -1018,10 +1030,10 @@ function openDocker(
       container.abort();
     };
     let claimed = false;
-    const remove = async () => {
+    const remove = async (check = deferredDesktop) => {
       stopRefresh();
       if (deferredDesktop && !claimed) return;
-      if (deferredDesktop)
+      if (check)
         await dockerOk(
           dockerContext,
           ['rm', '--force', name],
@@ -1228,6 +1240,12 @@ function openDocker(
         diagnose: diagnose(dockerContext, name, 'collect', limits),
         async dispose({ keep }) {
           return (disposing ??= (async () => {
+            // The shard's results are copied back before its machine goes.
+            const sentNothing =
+              !deferredDesktop &&
+              !signal.aborted &&
+              (await noTrialSubmitted(shard.resultsDir));
+            if (sentNothing) unsubmitted.add(shard);
             try {
               stopRefresh();
               try {
@@ -1250,10 +1268,26 @@ function openDocker(
                     )
                   );
                 releaseContainer(dockerContext, name);
-                console.error(
-                  `[mst] kept container ${renamed ? kept : name}: docker ${dockerContext ? `--context ${dockerContext} ` : ''}exec -it -u ${USER} ${renamed ? kept : name} bash`
-                );
-              } else await remove();
+                const keptName = renamed ? kept : name;
+                if (sentNothing) {
+                  // Retain the filesystem, but release Cowork's host-wide
+                  // vsock port before the shard's retry needs a context.
+                  await dockerOk(
+                    dockerContext,
+                    ['stop', '--time', '10', keptName],
+                    `Stopping retained container ${keptName}`,
+                    { signal: AbortSignal.timeout(30_000) }
+                  );
+                  console.error(`[mst] kept stopped container ${keptName}`);
+                } else {
+                  console.error(
+                    `[mst] kept container ${keptName}: docker ${dockerContext ? `--context ${dockerContext} ` : ''}exec -it -u ${USER} ${keptName} bash`
+                  );
+                }
+              } else await remove(sentNothing ? true : undefined);
+            } catch (error) {
+              unreleased.add(shard);
+              throw error;
             } finally {
               pool.release(dockerContext);
             }
@@ -1285,7 +1319,32 @@ function openDocker(
         pool.release(dockerContext);
       }
     }
-  });
+  }
+  const runner = machineRunner(context, provision);
+
+  return {
+    ...runner,
+    async runShard(shard, events, signal) {
+      const outcome = await runner.runShard(shard, events, signal);
+      // Only a worker that finished can say it sent nothing: one that died
+      // may have sent a trial it never recorded.
+      if (
+        !outcome.ok ||
+        outcome.cancelled ||
+        signal.aborted ||
+        !unsubmitted.has(shard) ||
+        unreleased.has(shard) ||
+        replacements.has(shard)
+      )
+        return outcome;
+      console.error(
+        `[mst] shard ${shard.index + 1}/${shard.count}: its client was unavailable and no trial was sent. Retrying once in a new container.`
+      );
+      const replacement = { ...shard };
+      replacements.add(replacement);
+      return runner.runShard(replacement, events, signal);
+    },
+  };
 }
 
 /**
