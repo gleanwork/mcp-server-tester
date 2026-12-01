@@ -579,8 +579,16 @@ function receipt(stdout: string): Receipt | undefined {
 
 type LinuxCoworkMode = 'third-party' | 'first-party';
 
-/** Only an explicit, bounded reset receipt authorizes timeout recovery. */
-class LinuxCoworkResetScanTimeout extends CoworkDriverError {}
+/** Only explicit, bounded reset receipts can trigger a desktop restart. */
+class LinuxCoworkRecoverableResetError extends CoworkDriverError {
+  constructor(
+    readonly code: 'accessibility_scan_timeout' | 'draft_not_cleared',
+    message: string,
+    telemetry?: CoworkDriverTelemetry
+  ) {
+    super(message, telemetry);
+  }
+}
 
 const RESET_VERIFICATION_BUDGET_MS = 45_000;
 
@@ -698,27 +706,35 @@ async function execute(
     record?.status !== expected ||
     record.action_count > (options.maxActions ?? 24)
   ) {
-    const Failure =
+    const message = `Linux desktop ${mode} failed or its receipt was uncertain (${record?.errorCode ?? 'missing_or_invalid_receipt'}); no retry attempted.`;
+    const partialTelemetry = record
+      ? telemetry(started, record.action_count, 'partial')
+      : undefined;
+    if (
       mode === 'reset' &&
       driverMode === 'third-party' &&
       record?.status === 'failed' &&
-      record.errorCode === 'accessibility_scan_timeout' &&
+      (record.errorCode === 'accessibility_scan_timeout' ||
+        record.errorCode === 'draft_not_cleared') &&
       record.action_count <= (options.maxActions ?? 24)
-        ? LinuxCoworkResetScanTimeout
-        : mode === 'hitl' &&
-            driverMode === 'third-party' &&
-            env.MST_DESKTOP_OWNED === '1' &&
-            !options.approveWriteTools &&
-            record?.status === 'failed' &&
-            record.action_count === 0 &&
-            (record.errorCode === 'approval_requires_explicit_write_policy' ||
-              record.errorCode === 'approval_control_ambiguous')
-          ? CoworkApprovalRequiredError
-          : CoworkDriverError;
-    throw new Failure(
-      `Linux desktop ${mode} failed or its receipt was uncertain (${record?.errorCode ?? 'missing_or_invalid_receipt'}); no retry attempted.`,
-      record ? telemetry(started, record.action_count, 'partial') : undefined
-    );
+    )
+      throw new LinuxCoworkRecoverableResetError(
+        record.errorCode,
+        message,
+        partialTelemetry
+      );
+    const Failure =
+      mode === 'hitl' &&
+      driverMode === 'third-party' &&
+      env.MST_DESKTOP_OWNED === '1' &&
+      !options.approveWriteTools &&
+      record?.status === 'failed' &&
+      record.action_count === 0 &&
+      (record.errorCode === 'approval_requires_explicit_write_policy' ||
+        record.errorCode === 'approval_control_ambiguous')
+        ? CoworkApprovalRequiredError
+        : CoworkDriverError;
+    throw new Failure(message, partialTelemetry);
   }
   return record;
 }
@@ -1204,7 +1220,7 @@ const coworkLinuxThirdParty: CoworkDesktop = {
     };
 
     async function recoverReset(error: unknown, deadlineAt: number) {
-      if (!(error instanceof LinuxCoworkResetScanTimeout)) return false;
+      if (!(error instanceof LinuxCoworkRecoverableResetError)) return false;
       ownedDesktopSettings.delete(settingsFile);
       try {
         // The image restart reapplies this staged file. Do not restart with
@@ -1219,13 +1235,18 @@ const coworkLinuxThirdParty: CoworkDesktop = {
         );
         if (timeout <= 0) throw new Error('no time left to restart and verify');
         process.stderr.write(
-          '[mst:cowork] reset scan timed out; restarting the owned desktop once\n'
+          `[mst:cowork] reset failed (${error.code}), restarting the owned desktop once\n`
         );
         // Do not use the preparation helper's command retries here.
-        if (
-          await runRestartCommand(env.MST_DESKTOP_RESTART!, restartEnv, timeout)
-        )
-          throw new Error('the desktop restart command did not succeed');
+        const failure = await runRestartCommand(
+          env.MST_DESKTOP_RESTART!,
+          restartEnv,
+          timeout
+        );
+        if (failure !== undefined)
+          throw new Error(
+            `the desktop restart command did not succeed: ${failure}`
+          );
         await checkAndProbe(deadlineAt);
         await resetManagedCowork({ deadlineAt, env });
         ownedDesktopSettings.set(settingsFile, ownedText!);
@@ -1235,7 +1256,7 @@ const coworkLinuxThirdParty: CoworkDesktop = {
         return true;
       } catch (cause) {
         throw new CoworkDriverError(
-          `Cowork reset failed (accessibility_scan_timeout); owned desktop recovery failed: ${cause instanceof Error ? cause.message : 'verification did not succeed'}.`,
+          `Cowork reset failed (${error.code}); owned desktop recovery failed: ${cause instanceof Error ? cause.message : 'verification did not succeed'}.`,
           error.telemetry
         );
       }

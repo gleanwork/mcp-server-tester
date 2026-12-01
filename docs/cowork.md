@@ -995,12 +995,14 @@ leftovers and takes a fresh snapshot if a composer disappears during readback.
 Neither link sends anything. Each reset attempt has up to 30 seconds
 for accessibility reads and navigation; Linux Cowork retries a failed reset
 twice, after 10 and 20 seconds. If the final reset reports
-`accessibility_scan_timeout` on an MST-owned third-party Linux desktop, MST
-restarts the desktop once, with the same limit as `MST_DESKTOP_RESTART`
+`accessibility_scan_timeout` or `draft_not_cleared` on an MST-owned third-party
+Linux desktop, MST restarts the desktop once, with the same limit as
+`MST_DESKTOP_RESTART`
 (5 minutes, or `MST_DESKTOP_RESTART_TIMEOUT_S`; 900 seconds in MST's image).
 It then keeps 45 seconds to check the variant settings and desktop readiness
 and to verify a fresh task with the same reset checks. Only then does MST submit
-the next case. If recovery fails, the remaining cases are not submitted. MST
+the next case. If recovery fails, MST skips the remaining cases and reports why
+the restart or verification failed. MST
 never restarts a caller-owned desktop this way and never resends the failed case.
 First-party Linux reset first ends an
 active task, proved by its terminal result: `Skip` on each open question page,
