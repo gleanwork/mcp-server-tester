@@ -438,7 +438,8 @@ describe("the image's Cowork VM bundle manifest (bin/vm-bundle-manifest.mjs)", (
 describe('a run in docker (a fake Docker CLI)', () => {
   async function fixture(
     env: Record<string, string> = {},
-    plugins: string[] = [mock('dockerTestPlugin.ts')]
+    plugins: string[] = [mock('dockerTestPlugin.ts')],
+    client = 'dt/client/notes'
   ) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-docker-'));
     dirs.push(dir);
@@ -471,7 +472,7 @@ describe('a run in docker (a fake Docker CLI)', () => {
       JSON.stringify({
         name: 'docker',
         plugins,
-        client: 'dt/client/notes',
+        client,
         datasets: ['./cases.json'],
         servers: {},
         redactStoredResponses: false,
@@ -675,11 +676,13 @@ describe('a run in docker (a fake Docker CLI)', () => {
     });
   }, 120_000);
 
-  it('restarts a Cowork shard that exits before acquiring a trial and keeps its first container stopped', async () => {
+  it('retries once in a new container a shard whose client was unavailable before it sent a trial, keeping the first container stopped', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { dir, root, configPath, calls } = await fixture({
-      FAKE_DOCKER_COWORK_STARTUP_FAILURE: 'first',
-    });
+    const { dir, root, configPath, calls } = await fixture(
+      { DT_UNAVAILABLE: 'first' },
+      undefined,
+      'dt/client/unavailable'
+    );
     const result = await runEval({
       configPath,
       rootDir: dir,
@@ -704,53 +707,78 @@ describe('a run in docker (a fake Docker CLI)', () => {
       `${name}-retry-kept`,
     ]);
     expect(log.mock.calls.flat().join(' ')).toContain(
-      'Retrying once in a new container'
+      'no trial was sent. Retrying once in a new container'
     );
-  }, 30_000);
+  }, 60_000);
 
-  it.each([
-    { failure: 'always', attempts: 2, passed: 0 },
-    { failure: 'acquired', attempts: 1, passed: 0 },
-    { failure: 'record', attempts: 1, passed: 1 },
-    { failure: 'transport', attempts: 1, passed: 0 },
-  ])(
-    'makes $attempts container attempts and preserves $passed trials after $failure',
-    async ({ failure, attempts, passed }) => {
-      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const { dir, configPath, calls } = await fixture({
-        FAKE_DOCKER_COWORK_STARTUP_FAILURE: failure,
+  it('records each trial as not sent, for --resume, when the client is unavailable in the retry too', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { dir, configPath, calls } = await fixture(
+      { DT_UNAVAILABLE: 'always' },
+      undefined,
+      'dt/client/unavailable'
+    );
+    const result = await runEval({
+      configPath,
+      rootDir: dir,
+      outputDir: path.join(dir, 'out'),
+      runner: 'docker',
+      runnerOptions: { image: 'mst-test:1' },
+      report: false,
+    });
+    expect(result.summary.metrics).toMatchObject({ passed: 0 });
+    expect(
+      (await calls()).filter((call) => call.args[0] === 'run')
+    ).toHaveLength(2);
+    const cases = result.datasets[0]!.result!.caseResults;
+    expect(cases).toHaveLength(3);
+    for (const trial of cases) {
+      expect(trial.error).toContain(
+        "client was unavailable: the desktop didn't come back"
+      );
+      expect(trial.ending).toMatchObject({
+        kind: 'infrastructure',
+        broke: 'client-app',
+        retryable: true,
       });
-      const result = await runEval({
-        configPath,
-        rootDir: dir,
-        outputDir: path.join(dir, 'out'),
-        runner: 'docker',
-        runnerOptions: { image: 'mst-test:1' },
-        report: false,
-      });
-      expect(result.summary.metrics).toMatchObject({ passed });
-      expect(
-        (await calls()).filter((call) => call.args[0] === 'run')
-      ).toHaveLength(attempts);
-      if (failure === 'always')
-        expect(log.mock.calls.flat().join(' ')).toMatch(
-          /wasn't ready.* Retry: .*wasn't ready/
-        );
-    },
-    30_000
-  );
+    }
+  }, 60_000);
+
+  it('does not retry a shard whose worker died: it may have sent a trial', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { dir, configPath, calls } = await fixture(
+      { DT_UNAVAILABLE: 'first', FAKE_DOCKER_OOM: '*' },
+      undefined,
+      'dt/client/unavailable'
+    );
+    const result = await runEval({
+      configPath,
+      rootDir: dir,
+      outputDir: path.join(dir, 'out'),
+      runner: 'docker',
+      runnerOptions: { image: 'mst-test:1' },
+      report: false,
+    });
+    expect(result.summary.metrics).toMatchObject({ passed: 0 });
+    expect(
+      (await calls()).filter((call) => call.args[0] === 'run')
+    ).toHaveLength(1);
+  }, 60_000);
 
   it.each([
     { keep: 'always', errorEnv: 'FAKE_DOCKER_STOP_ERROR' },
     { keep: 'never', errorEnv: 'FAKE_DOCKER_REMOVE_ERROR' },
   ] as const)(
-    'leaves a Cowork shard failed if the first container cannot release the host (keep=$keep)',
+    'does not retry when the first container cannot release the host (keep=$keep)',
     async ({ keep, errorEnv }) => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
-      const { dir, configPath, calls } = await fixture({
-        FAKE_DOCKER_COWORK_STARTUP_FAILURE: 'first',
-        [errorEnv]: '1',
-      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { dir, configPath, calls } = await fixture(
+        { DT_UNAVAILABLE: 'first', [errorEnv]: '1' },
+        undefined,
+        'dt/client/unavailable'
+      );
       const result = await runEval({
         configPath,
         rootDir: dir,
@@ -764,126 +792,8 @@ describe('a run in docker (a fake Docker CLI)', () => {
         (await calls()).filter((call) => call.args[0] === 'run')
       ).toHaveLength(1);
     },
-    30_000
-  );
-
-  it.each([
-    { failure: 'once', retryFrom: 3, passed: 22 },
-    { failure: 'always', retryFrom: 3, passed: 2 },
-    { failure: 'replacement-exits', retryFrom: 3, passed: 2 },
-    { failure: 'missing', retryFrom: 4, passed: 21 },
-    { failure: 'acquired', retryFrom: 4, passed: 21 },
-    { failure: 'unmarked', retryFrom: null, passed: 2 },
-    { failure: 'stop-fails', retryFrom: null, passed: 2 },
-  ])(
-    'continues a shard only with confirmed unsubmitted trials ($failure)',
-    async ({ failure, retryFrom, passed }) => {
-      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const { dir, root, project, configPath, calls } = await fixture({
-        FAKE_DOCKER_COWORK_RESET_FAILURE: failure,
-        ...(failure === 'stop-fails' ? { FAKE_DOCKER_STOP_ERROR: '1' } : {}),
-      });
-      const caseIds = Array.from({ length: 23 }, (_, index) => `case-${index}`);
-      await fs.writeFile(
-        path.join(project, 'cases.json'),
-        JSON.stringify({
-          name: 'cases',
-          cases: caseIds.map((id) => ({
-            id,
-            input: id,
-            assertions: { containsText: 'answered' },
-          })),
-        })
-      );
-      const result = await runEval({
-        configPath,
-        rootDir: project,
-        outputDir: path.join(dir, 'out'),
-        runner: 'docker',
-        runnerOptions: { image: 'mst-test:1', keep: 'always' },
-        report: false,
-      });
-      const plans = (
-        await fs.readFile(path.join(root, 'collection-bundles.jsonl'), 'utf8')
-      )
-        .trim()
-        .split('\n')
-        .map((line) =>
-          (JSON.parse(line) as Array<{ caseId: string }>).map(
-            ({ caseId }) => caseId
-          )
-        );
-      expect(plans).toEqual(
-        retryFrom === null ? [caseIds] : [caseIds, caseIds.slice(retryFrom)]
-      );
-      expect(result.summary.metrics).toMatchObject({ passed });
-      const records = JSON.parse(
-        await fs.readFile(path.join(result.outputDir, 'results.json'), 'utf8')
-      ) as {
-        cases: Array<{
-          id: string;
-          error?: string;
-          response: { response?: string };
-        }>;
-      };
-      const last = records.cases.find(({ id }) => id === caseIds.at(-1));
-      expect(
-        records.cases.find(({ id }) => id === 'case-0')?.response.response
-      ).toBe('answered on original');
-      expect(
-        records.cases.find(({ id }) => id === 'case-1')?.response.response
-      ).toBe('answered on original');
-      expect(records.cases.find(({ id }) => id === 'case-2')?.error).toBe(
-        'Submission uncertain'
-      );
-      if (failure === 'once') {
-        expect(last?.response.response).toBe('answered on replacement');
-        const operations = (await calls()).map((call) => call.args);
-        const first = operations.find(([command]) => command === 'run')!;
-        const name = first[first.indexOf('--name') + 1]!;
-        expect(
-          operations.findIndex(
-            ([command, , , target]) =>
-              command === 'stop' && target === `${name}-kept`
-          )
-        ).toBeLessThan(
-          operations.findIndex(
-            ([command, ...args]) =>
-              command === 'run' && args.includes(`${name}-continuation`)
-          )
-        );
-        expect(log.mock.calls.flat().join(' ')).toContain(
-          'retrying 20 confirmed unsubmitted'
-        );
-      }
-      if (failure === 'replacement-exits')
-        expect(last?.error).toBe('Original reset failed');
-      if (failure === 'always')
-        expect(last?.error).toBe('Replacement reset failed');
-    },
     60_000
   );
-
-  it('does not continue a shard whose results could not be copied', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { dir, root, project, configPath, calls } = await fixture({
-      FAKE_DOCKER_COWORK_RESET_FAILURE: 'once',
-      FAKE_DOCKER_DROP_RESULTS: '1',
-    });
-    const result = await runEval({
-      configPath,
-      rootDir: project,
-      outputDir: path.join(dir, 'out'),
-      runner: 'docker',
-      runnerOptions: { image: 'mst-test:1', keep: 'always' },
-      report: false,
-    });
-    expect(result.summary.metrics).toMatchObject({ passed: 0 });
-    expect(
-      (await calls()).filter((call) => call.args[0] === 'run')
-    ).toHaveLength(1);
-    expect(await fs.readdir(path.join(root, 'containers'))).toHaveLength(1);
-  }, 30_000);
 
   it('collects every case over docker exec, brings artifacts back, and removes the containers', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});

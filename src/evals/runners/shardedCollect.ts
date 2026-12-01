@@ -12,7 +12,6 @@ import type {
   ClientBatchRequest,
   ClientRunResult,
   ShardOutcome,
-  ShardSpec,
   ShardProgress,
 } from '../evalFrameworkTypes.js';
 import type { EvalConfig, EvalVariant } from '../evalConfig.js';
@@ -26,14 +25,6 @@ import {
 import { ALL_ARTIFACTS } from '../allArtifacts.js';
 import { afterCopyFailed, copyArtifacts } from '../trialArtifacts.js';
 import { stableJson } from '../../skills/skillEntry.js';
-import { canRetryAfterDesktopReset } from '../desktopResetRecovery.js';
-import { isInfrastructure } from '../trialEnding.js';
-import {
-  acceptsDesktopContinuation,
-  desktopContinuations,
-  releasedAfterDesktopReset,
-  type DesktopContinuationReservation,
-} from './desktopContinuation.js';
 
 /**
  * A trial's artifacts, where grading reads them: a worker names its copy
@@ -246,220 +237,113 @@ export async function collectInRunner(
     await Promise.all(
       shards.map(async ({ index, batches }) => {
         const root = path.join(options.workDir, `shard-${index}`);
-        const acquired = new Set<string>();
-        async function runAttempt(
-          attemptDir: string,
-          attemptBatches: RequestGroup[],
-          continuation?: DesktopContinuationReservation
-        ): Promise<ShardOutcome> {
-          const bundleDir = path.join(attemptDir, 'bundle');
-          const resultsDir = path.join(attemptDir, 'results');
-          const expectedKeys = new Set(
-            attemptBatches.flatMap(({ variant, requests }) =>
-              requests.map(({ caseId, trial }) =>
-                keyString({ variant: variant.name, caseId, trial })
-              )
-            )
-          );
-          const spec: ShardSpec = {
-            runId: options.runId,
-            index,
-            count,
-            work: 'collect',
-            bundleDir,
-            resultsDir,
-          };
-          if (continuation) desktopContinuations.set(spec, continuation);
-          else acceptsDesktopContinuation.add(spec);
-          const firstAttemptReasons = new Map<string, string>();
-          if (continuation) {
-            for (const key of expectedKeys) {
-              const error = results.get(key)?.error;
-              if (error) firstAttemptReasons.set(key, error);
-            }
-          }
-          // Room this shard's trials hold under the limits, until they're done.
-          // A shard that ended holds nothing: room it was still waiting for
-          // goes straight back, or a sibling waiting on it would never run.
-          const held = new Map<string, () => void>();
-          let ended = false;
-          const giveBack = (key: string) => {
-            held.get(key)?.();
-            held.delete(key);
-          };
-          // Read sequentially. A final result may add lifecycle or cleanup facts
-          // to an early transcript at the same path.
-          let reading = Promise.resolve();
-          const seen = new Map<string, string>();
-          // A read that fails doesn't stop the ones after it.
-          const read = (relative: string) =>
-            (reading = reading
-              .catch(() => {})
-              .then(async () => {
-                // A copy can race the worker's next write; a file that isn't
-                // here yet is read again after the shard's final copy.
-                const file = await readClientResult(
-                  path.join(resultsDir, relative)
-                );
-                const key = keyString(file.key);
-                if (!expectedKeys.has(key)) return;
-                const identity = JSON.stringify(file);
-                if (seen.get(relative) === identity) return;
-                seen.set(relative, identity);
-                const result = await placeArtifacts(
-                  file.result as unknown as ClientRunResult,
-                  resultsDir,
-                  options.artifactsDir
-                    ? () => options.artifactsDir!(file.key)
-                    : undefined
-                );
-                const firstAttemptReason = firstAttemptReasons.get(key);
-                if (firstAttemptReason) {
-                  const content = result.telemetry?.content;
-                  result.telemetry = {
-                    ...result.telemetry,
-                    desktopResetContinuation: true,
-                    content: {
-                      ...(content && typeof content === 'object'
-                        ? content
-                        : {}),
-                      desktopResetContinuation: { firstAttemptReason },
-                    },
-                  };
-                }
-                results.set(key, result);
-                await options.onResult?.(file.key, result);
-              }));
-          const outcome = await settledShardOutcome(
-            { index },
-            options.signal,
-            async () => {
-              await writeShardBundle(bundleDir, {
+        const bundleDir = path.join(root, 'bundle');
+        const resultsDir = path.join(root, 'results');
+        // Room this shard's trials hold under the limits, until they're done.
+        // A shard that ended holds nothing: room it was still waiting for
+        // goes straight back, or a sibling waiting on it would never run.
+        const held = new Map<string, () => void>();
+        let ended = false;
+        const giveBack = (key: string) => {
+          held.get(key)?.();
+          held.delete(key);
+        };
+        // Read sequentially. A final result may add lifecycle or cleanup facts
+        // to an early transcript at the same path.
+        let reading = Promise.resolve();
+        const seen = new Map<string, string>();
+        // A read that fails doesn't stop the ones after it.
+        const read = (relative: string) =>
+          (reading = reading
+            .catch(() => {})
+            .then(async () => {
+              // A copy can race the worker's next write; a file that isn't
+              // here yet is read again after the shard's final copy.
+              const file = await readClientResult(
+                path.join(resultsDir, relative)
+              );
+              const identity = JSON.stringify(file);
+              if (seen.get(relative) === identity) return;
+              seen.set(relative, identity);
+              const result = await placeArtifacts(
+                file.result as unknown as ClientRunResult,
+                resultsDir,
+                options.artifactsDir
+                  ? () => options.artifactsDir!(file.key)
+                  : undefined
+              );
+              results.set(keyString(file.key), result);
+              await options.onResult?.(file.key, result);
+            }));
+        const outcome = await settledShardOutcome(
+          { index },
+          options.signal,
+          async () => {
+            await writeShardBundle(bundleDir, {
+              runId: options.runId,
+              shard: { index, count },
+              mst: packageJson.version,
+              plugins: options.plugins,
+              ...(options.pluginPackages?.length
+                ? { pluginPackages: options.pluginPackages }
+                : {}),
+              evalConfig: options.evalConfig,
+              tokenServers: options.connectorTokens?.labels ?? [],
+              batches,
+            });
+            return opened.runShard(
+              {
                 runId: options.runId,
-                shard: { index, count },
-                mst: packageJson.version,
-                plugins: options.plugins,
-                ...(options.pluginPackages?.length
-                  ? { pluginPackages: options.pluginPackages }
-                  : {}),
-                evalConfig: options.evalConfig,
-                tokenServers: options.connectorTokens?.labels ?? [],
-                batches: attemptBatches,
-              });
-              return opened.runShard(
-                spec,
-                {
-                  progress(event) {
-                    if (event.type === 'hello') {
-                      hellos.set(index, event);
-                      log(
-                        `shard ${index + 1}/${count}: ${event.client} on MST ${event.mst}${event.platform ? `, ${event.platform}` : ''}${event.image ? ` (${event.image})` : ''}`
-                      );
-                    } else if (event.type === 'trial') {
-                      giveBack(keyString(event.key));
-                      log(
-                        `shard ${index + 1}/${count}: ${event.key.variant} ${event.key.caseId} #${event.key.trial + 1} ${event.status}`
-                      );
-                      read(event.path).catch(() => {});
-                    }
-                  },
-                  async requestTokens({ servers }) {
-                    return {
-                      byServer:
-                        (await options.connectorTokens?.tokens(servers)) ?? {},
-                      env: options.secrets,
-                    };
-                  },
-                  async acquire(key) {
-                    const id = keyString(key);
-                    acquired.add(id);
-                    const release = await limiter.acquire(
-                      resources.get(id) ?? []
+                index,
+                count,
+                work: 'collect',
+                bundleDir,
+                resultsDir,
+              },
+              {
+                progress(event) {
+                  if (event.type === 'hello') {
+                    hellos.set(index, event);
+                    log(
+                      `shard ${index + 1}/${count}: ${event.client} on MST ${event.mst}${event.platform ? `, ${event.platform}` : ''}${event.image ? ` (${event.image})` : ''}`
                     );
-                    if (ended) release();
-                    else held.set(id, release);
-                  },
+                  } else if (event.type === 'trial') {
+                    giveBack(keyString(event.key));
+                    log(
+                      `shard ${index + 1}/${count}: ${event.key.variant} ${event.key.caseId} #${event.key.trial + 1} ${event.status}`
+                    );
+                    read(event.path).catch(() => {});
+                  }
                 },
-                options.signal
-              );
-            }
-          );
-          // A shard that ended gives back whatever its trials still held.
-          ended = true;
-          for (const key of [...held.keys()]) giveBack(key);
-          await reading.catch(() => {});
-          // Closing a session can add cleanup failures and lifecycle timings.
-          // Re-read the final copy even if an early trial event saved this path.
-          for (const relative of await resultFiles(resultsDir))
-            await read(relative).catch(() => {});
-          await reading.catch(() => {});
-          return outcome;
-        }
-
-        let outcome = await runAttempt(root, batches);
-        const reservation = releasedAfterDesktopReset.get(outcome);
-        try {
-          if (reservation && !outcome.cancelled && !options.signal.aborted) {
-            const remaining = batches
-              .map(({ variant, requests }) => ({
-                variant,
-                requests: requests.filter(({ caseId, trial }) => {
-                  const key = keyString({
-                    variant: variant.name,
-                    caseId,
-                    trial,
-                  });
-                  const result = results.get(key);
-                  return (
-                    result &&
-                    !acquired.has(key) &&
-                    canRetryAfterDesktopReset(result)
+                async requestTokens({ servers }) {
+                  return {
+                    byServer:
+                      (await options.connectorTokens?.tokens(servers)) ?? {},
+                    env: options.secrets,
+                  };
+                },
+                async acquire(key) {
+                  const id = keyString(key);
+                  const release = await limiter.acquire(
+                    resources.get(id) ?? []
                   );
-                }),
-              }))
-              .filter(({ requests }) => requests.length > 0);
-            const size = remaining.reduce(
-              (total, batch) => total + batch.requests.length,
-              0
+                  if (ended) release();
+                  else held.set(id, release);
+                },
+              },
+              options.signal
             );
-            if (size > 0) {
-              log(
-                `shard ${index + 1}/${count}: retrying ${size} confirmed unsubmitted trial(s) in a fresh container after desktop reset recovery failed.`
-              );
-              const continued = await runAttempt(
-                path.join(root, 'continuation'),
-                remaining,
-                reservation
-              );
-              const gathered = batches.flatMap(({ variant, requests }) =>
-                requests
-                  .map(({ caseId, trial }) =>
-                    results.get(
-                      keyString({ variant: variant.name, caseId, trial })
-                    )
-                  )
-                  .filter((result) => result !== undefined)
-              );
-              const infra = gathered.filter(isInfrastructure).length;
-              const reason = [outcome.reason, continued.reason]
-                .filter(Boolean)
-                .join(' Continuation: ');
-              const note = [outcome.note, continued.note]
-                .filter(Boolean)
-                .join(' Continuation: ');
-              outcome = {
-                ok: outcome.ok && continued.ok,
-                cancelled: outcome.cancelled || continued.cancelled,
-                collected: gathered.length - infra,
-                infra,
-                ...(reason ? { reason } : {}),
-                ...(note ? { note } : {}),
-              };
-            }
           }
-        } finally {
-          reservation?.release();
-        }
+        );
+        // A shard that ended gives back whatever its trials still held.
+        ended = true;
+        for (const key of [...held.keys()]) giveBack(key);
+        await reading.catch(() => {});
+        // Closing a session can add cleanup failures and lifecycle timings.
+        // Re-read the final copy even if an early trial event saved this path.
+        for (const relative of await resultFiles(resultsDir))
+          await read(relative).catch(() => {});
+        await reading.catch(() => {});
         outcomes[index] = outcome;
         if (!outcome.ok)
           reasons.set(index, outcome.reason ?? 'it did not finish');

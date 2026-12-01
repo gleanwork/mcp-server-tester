@@ -386,25 +386,7 @@ describe('runDesktopBatch', () => {
           return recovery === 'verified';
         },
       });
-      const reportedBeforeClose: number[] = [];
-      const results = await runDesktopBatch(
-        client,
-        requests(3),
-        async (index) => {
-          expect(client.events).not.toContain('dispose session');
-          reportedBeforeClose.push(index);
-        }
-      );
-      expect(reportedBeforeClose).toEqual(
-        recovery === 'declined' ? [0] : [0, 1, 2]
-      );
-      expect(
-        results.map((result) => result.telemetry?.desktopResetRecoveryFailed)
-      ).toEqual(
-        recovery === 'failed'
-          ? [undefined, true, true]
-          : [undefined, undefined, undefined]
-      );
+      const results = await runDesktopBatch(client, requests(3));
       expect(client.events).toEqual([
         'prepare',
         'case 1',

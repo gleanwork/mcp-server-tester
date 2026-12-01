@@ -33,14 +33,8 @@ import {
   DESKTOP_AUTOMATION_ENV,
 } from '../desktopUi/automation.js';
 import { machineRunner } from './channel.js';
-import { readClientResult, readShardBundle } from './protocol.js';
-import { canRetryAfterDesktopReset } from '../desktopResetRecovery.js';
-import {
-  acceptsDesktopContinuation,
-  desktopContinuations,
-  releasedAfterDesktopReset,
-  type DesktopContinuationReservation,
-} from './desktopContinuation.js';
+import { readShardBundle } from './protocol.js';
+import { noTrialSubmitted } from './unsubmittedShard.js';
 import { stageInstalledPackage } from './installedPackage.js';
 import {
   formatMemory,
@@ -65,7 +59,6 @@ import {
 import type {
   RunnerContext,
   RunnerDefinition,
-  ShardEvents,
   Machine,
   ShardSpec,
   ShardWork,
@@ -429,23 +422,6 @@ export function gradeContainerPrepareArgs(
       ];
 }
 
-/** The final copy may hold evidence that the worker never announced. */
-async function hasUnsubmittedAfterDesktopReset(
-  resultsDir: string
-): Promise<boolean> {
-  const files = await fs
-    .readdir(resultsDir, { recursive: true })
-    .catch(() => []);
-  for (const file of files) {
-    if (!/^\d+[\\/]\d+\.json$/.test(file)) continue;
-    const record = await readClientResult(path.join(resultsDir, file)).catch(
-      () => undefined
-    );
-    if (record && canRetryAfterDesktopReset(record.result)) return true;
-  }
-  return false;
-}
-
 /** A container name for a shard: Docker allows `[a-zA-Z0-9][a-zA-Z0-9_.-]`. */
 export function containerName(runId: string, index: number): string {
   return `mst-${runId}-${index + 1}`.replace(/[^a-zA-Z0-9_.-]/g, '-');
@@ -735,8 +711,7 @@ async function waitForDesktop(
 /** The channel to a container: the Docker CLI on its context. */
 function containerChannel(
   context: string | undefined,
-  name: string,
-  onExit?: (code: number) => void
+  name: string
 ): WorkerChannel {
   return {
     exec(argv, { stdin, signal }) {
@@ -783,9 +758,7 @@ function containerChannel(
           });
           child.on('close', (code) => {
             signal.removeEventListener('abort', kill);
-            const exitCode = code ?? -1;
-            onExit?.(exitCode);
-            resolve(exitCode);
+            resolve(code ?? -1);
           });
         }),
       };
@@ -992,31 +965,11 @@ function openDocker(
       );
     return swept.get(id)!;
   };
-  // Only the stock Cowork worker uses this recovery. Its first acquire
-  // request precedes any case submission, even when there are no run limits.
-  type StartupAttempt = {
-    cowork: boolean;
-    sawTrialActivity: boolean;
-    sawInfrastructure: boolean;
-    reservation?: DesktopContinuationReservation;
-    exitCode?: number;
-    cleanupFailed?: boolean;
-  };
-  const attempts = new WeakMap<ShardSpec, StartupAttempt>();
+  // Desktop shards whose worker sent no trial (`noTrialSubmitted`), those
+  // whose container couldn't be stopped or removed, and the second attempts.
+  const unsubmitted = new WeakSet<ShardSpec>();
+  const unreleased = new WeakSet<ShardSpec>();
   const replacements = new WeakSet<ShardSpec>();
-  function failedBeforeTrial(
-    attempt: StartupAttempt | undefined
-  ): attempt is StartupAttempt & {
-    cowork: true;
-    sawTrialActivity: false;
-    exitCode: 1;
-  } {
-    return (
-      attempt?.cowork === true &&
-      !attempt.sawTrialActivity &&
-      attempt.exitCode === 1
-    );
-  }
 
   async function provision(
     shard: ShardSpec,
@@ -1066,21 +1019,9 @@ function openDocker(
         signal,
         client
       );
-    const continuation = desktopContinuations.get(shard);
-    signal.throwIfAborted();
-    const dockerContext = continuation
-      ? continuation.context
-      : await pool.acquire(signal);
+    const dockerContext = await pool.acquire(signal);
     const baseName = containerName(shard.runId, shard.index);
-    const name = continuation
-      ? `${baseName}-continuation`
-      : replacements.has(shard)
-        ? `${baseName}-retry`
-        : baseName;
-    const attempt = attempts.get(shard);
-    const releaseContext = () => {
-      if (!continuation && !attempt?.reservation) pool.release(dockerContext);
-    };
+    const name = replacements.has(shard) ? `${baseName}-retry` : baseName;
     let refresh: NodeJS.Timeout | undefined;
     // Aborted when the container goes, so a refresh in flight stops too.
     const container = new AbortController();
@@ -1102,15 +1043,7 @@ function openDocker(
       // A failed removal stays guarded for exit cleanup and the next sweep.
       releaseContainer(dockerContext, name);
     };
-    const channel = containerChannel(
-      dockerContext,
-      name,
-      attempt
-        ? (code) => {
-            attempt.exitCode = code;
-          }
-        : undefined
-    );
+    const channel = containerChannel(dockerContext, name);
     const runtimeContext = (signal: AbortSignal): DockerRuntimeContext => ({
       channel,
       signal,
@@ -1307,17 +1240,14 @@ function openDocker(
         diagnose: diagnose(dockerContext, name, 'collect', limits),
         async dispose({ keep }) {
           return (disposing ??= (async () => {
-            const failedAttempt = failedBeforeTrial(attempt) ? attempt : null;
+            // The shard's results are copied back before its machine goes.
+            const sentNothing =
+              !deferredDesktop &&
+              !signal.aborted &&
+              (await noTrialSubmitted(shard.resultsDir));
+            if (sentNothing) unsubmitted.add(shard);
             try {
               stopRefresh();
-              const stoppedAfterReset =
-                attempt?.cowork === true &&
-                acceptsDesktopContinuation.has(shard) &&
-                !signal.aborted &&
-                (attempt.sawInfrastructure || attempt.exitCode !== 0) &&
-                (await hasUnsubmittedAfterDesktopReset(shard.resultsDir));
-              const mustRelease =
-                failedAttempt || stoppedAfterReset || continuation;
               try {
                 await cleanRuntime();
               } catch (error) {
@@ -1339,9 +1269,9 @@ function openDocker(
                   );
                 releaseContainer(dockerContext, name);
                 const keptName = renamed ? kept : name;
-                if (mustRelease && !signal.aborted) {
+                if (sentNothing) {
                   // Retain the filesystem, but release Cowork's host-wide
-                  // vsock port before returning this context to the pool.
+                  // vsock port before the shard's retry needs a context.
                   await dockerOk(
                     dockerContext,
                     ['stop', '--time', '10', keptName],
@@ -1354,18 +1284,12 @@ function openDocker(
                     `[mst] kept container ${keptName}: docker ${dockerContext ? `--context ${dockerContext} ` : ''}exec -it -u ${USER} ${keptName} bash`
                   );
                 }
-              } else await remove(mustRelease ? true : undefined);
-              if (attempt && stoppedAfterReset && !continuation) {
-                attempt.reservation = {
-                  context: dockerContext,
-                  release: () => pool.release(dockerContext),
-                };
-              }
+              } else await remove(sentNothing ? true : undefined);
             } catch (error) {
-              if (failedAttempt) failedAttempt.cleanupFailed = true;
+              unreleased.add(shard);
               throw error;
             } finally {
-              releaseContext();
+              pool.release(dockerContext);
             }
           })());
         },
@@ -1392,84 +1316,33 @@ function openDocker(
       try {
         return await removeAfterFailure(remove, failure);
       } finally {
-        releaseContext();
+        pool.release(dockerContext);
       }
     }
   }
   const runner = machineRunner(context, provision);
 
-  if (client !== 'cowork' || deferredDesktop) return runner;
-  async function runAttempt(
-    shard: ShardSpec,
-    events: ShardEvents,
-    signal: AbortSignal
-  ) {
-    const attempt: StartupAttempt = {
-      cowork: false,
-      sawTrialActivity: false,
-      sawInfrastructure: false,
-    };
-    attempts.set(shard, attempt);
-    const outcome = await runner.runShard(
-      shard,
-      {
-        ...events,
-        progress(event) {
-          if (event.type === 'hello')
-            attempt.cowork = event.client === 'cowork';
-          if (event.type === 'trial') {
-            attempt.sawTrialActivity = true;
-            if (event.status === 'infra') attempt.sawInfrastructure = true;
-          }
-          events.progress(event);
-        },
-        async acquire(key) {
-          attempt.sawTrialActivity = true;
-          await events.acquire?.(key);
-        },
-      },
-      signal
-    );
-    if (attempt.reservation)
-      releasedAfterDesktopReset.set(outcome, attempt.reservation);
-    return { outcome, attempt };
-  }
   return {
     ...runner,
     async runShard(shard, events, signal) {
-      if (shard.work !== 'collect')
-        return runner.runShard(shard, events, signal);
-      const { outcome, attempt } = await runAttempt(shard, events, signal);
+      const outcome = await runner.runShard(shard, events, signal);
+      // Only a worker that finished can say it sent nothing: one that died
+      // may have sent a trial it never recorded.
       if (
-        desktopContinuations.has(shard) ||
-        outcome.ok ||
+        !outcome.ok ||
         outcome.cancelled ||
         signal.aborted ||
-        !failedBeforeTrial(attempt) ||
-        attempt.cleanupFailed
+        !unsubmitted.has(shard) ||
+        unreleased.has(shard) ||
+        replacements.has(shard)
       )
         return outcome;
-      // The final copy can contain records the worker's channel never announced.
-      // Keep those records and leave partial recovery to resume.
-      const entries = await fs.readdir(shard.resultsDir).catch(() => undefined);
-      if (entries?.length !== 0 || signal.aborted) return outcome;
       console.error(
-        `[mst] shard ${shard.index + 1}/${shard.count}: Cowork worker exited before any trial could start. Retrying once in a new container. ${outcome.reason ?? ''}`
+        `[mst] shard ${shard.index + 1}/${shard.count}: its client was unavailable and no trial was sent. Retrying once in a new container.`
       );
       const replacement = { ...shard };
       replacements.add(replacement);
-      if (acceptsDesktopContinuation.has(shard))
-        acceptsDesktopContinuation.add(replacement);
-      const { outcome: retried } = await runAttempt(
-        replacement,
-        events,
-        signal
-      );
-      if (!retried.ok && outcome.reason)
-        retried.reason = [outcome.reason, retried.reason]
-          .filter(Boolean)
-          .join(' Retry: ');
-      return retried;
+      return runner.runShard(replacement, events, signal);
     },
   };
 }

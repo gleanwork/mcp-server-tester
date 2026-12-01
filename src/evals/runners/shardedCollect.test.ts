@@ -11,7 +11,6 @@ import {
 } from './shardedCollect.js';
 import type { ClientRunResult } from '../evalFrameworkTypes.js';
 import { SHARD_PROTOCOL } from './protocol.js';
-import { releasedAfterDesktopReset } from './desktopContinuation.js';
 import type { ResolvedRunner } from './builtinRunners.js';
 import type { EvalConfig } from '../evalConfig.js';
 import type { Runner } from '../evalFrameworkTypes.js';
@@ -159,54 +158,6 @@ describe('placeArtifacts', () => {
 });
 
 describe('collectInRunner', () => {
-  it.each([
-    'cancelled',
-    'no eligible record',
-    'a result has an answer',
-  ] as const)(
-    'releases the reserved Docker context without continuing when %s',
-    async (scenario) => {
-      let attempts = 0;
-      let releases = 0;
-      const runner = fakeRunner(async (shard) => {
-        attempts++;
-        const outcome = { ...ok, cancelled: scenario === 'cancelled' };
-        releasedAfterDesktopReset.set(outcome, {
-          context: 'previous-host',
-          release() {
-            releases++;
-          },
-        });
-        if (scenario !== 'no eligible record') {
-          await fs.mkdir(path.join(shard.resultsDir, '0'), { recursive: true });
-          await fs.writeFile(
-            path.join(shard.resultsDir, '0/0.json'),
-            JSON.stringify({
-              format: SHARD_PROTOCOL,
-              kind: 'client-result',
-              key: { variant: 'baseline', caseId: 'a', trial: 0 },
-              result: {
-                finalText:
-                  scenario === 'a result has an answer'
-                    ? 'already answered'
-                    : '',
-                events: [],
-                error: 'reset failed',
-                diagnostics: { failureKind: 'not-submitted' },
-                telemetry: { desktopResetRecoveryFailed: true },
-              },
-            })
-          );
-        }
-        return outcome;
-      });
-      const gathered = await collect(runner, ['a']);
-      expect(attempts).toBe(1);
-      expect(releases).toBe(1);
-      expect(gathered.outcomes[0]?.cancelled).toBe(scenario === 'cancelled');
-    }
-  );
-
   it("opens the runner with the eval's client, so it can pick that client's image", async () => {
     const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-gather-'));
     dirs.push(workDir);

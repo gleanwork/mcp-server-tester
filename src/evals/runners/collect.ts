@@ -13,8 +13,10 @@ import { getClient } from '../builtinClients.js';
 import {
   clientSecretValues,
   namedSecretValues,
+  redactClientError,
   redactedClientRun,
 } from '../clientSecrets.js';
+import { isClientUnavailable } from '../clientUnavailable.js';
 import {
   expandWorkerConnectors,
   writeTokenFile,
@@ -30,6 +32,7 @@ import {
 import { isInfrastructure } from '../trialEnding.js';
 import { collectClientBatch } from '../desktopBatch.js';
 import {
+  batchFailure,
   batchName,
   proxiedBatch,
   type ProxiedBatch,
@@ -506,42 +509,66 @@ export async function collectShard(
           ready.readOnlyTools,
           servers
         );
+      const reported = new Map<
+        number,
+        { transcript: ClientRunResult; stored: ClientRunResult }
+      >();
       try {
-        const reported = new Map<
-          number,
-          { transcript: ClientRunResult; stored: ClientRunResult }
-        >();
-        const results = await collectClientBatch(
-          definition,
-          requests,
-          {
-            ...context,
-            acquire: async (index) => {
-              if (!requests[index]) return;
-              await acquire(keyOf(index));
-              await writeRecords?.begin(`${batchIndex}:${index}`);
+        let results: ClientRunResult[];
+        try {
+          results = await collectClientBatch(
+            definition,
+            requests,
+            {
+              ...context,
+              acquire: async (index) => {
+                if (!requests[index]) return;
+                await acquire(keyOf(index));
+                await writeRecords?.begin(`${batchIndex}:${index}`);
+              },
+              reportResult: async (index, result) => {
+                if (reported.has(index) || !requests[index]) return;
+                const transcript = settled(index, result, false);
+                // The batch's scope stays open for the requests still running.
+                const stored = await save(
+                  batchIndex,
+                  index,
+                  keyOf(index),
+                  servers,
+                  transcript
+                );
+                // Cleanup can mutate the live result after this early save.
+                reported.set(index, {
+                  transcript: structuredClone(transcript),
+                  stored: structuredClone(stored),
+                });
+              },
             },
-            reportResult: async (index, result) => {
-              if (reported.has(index) || !requests[index]) return;
-              const transcript = settled(index, result, false);
-              // The batch's scope stays open for the requests still running.
-              const stored = await save(
+            [...secrets],
+            () => cancelled
+          );
+        } catch (error) {
+          if (!isClientUnavailable(error)) throw error;
+          // As in a local run: each trial not sent, for `--resume` to collect.
+          const reason = redactClientError(
+            error,
+            [...secrets],
+            'client unavailable'
+          );
+          console.error(
+            `[mst] ${batchName(batch.requests[0]!.config.type, batch)} didn't run: ${reason}`
+          );
+          for (const index of declared.keys())
+            if (!reported.has(index))
+              await save(
                 batchIndex,
                 index,
                 keyOf(index),
                 servers,
-                transcript
+                batchFailure(batch.requests[0]!.config.type, reason)
               );
-              // Cleanup can mutate the live result after this early save.
-              reported.set(index, {
-                transcript: structuredClone(transcript),
-                stored: structuredClone(stored),
-              });
-            },
-          },
-          [...secrets],
-          () => cancelled
-        );
+          continue;
+        }
         // Finalize every result: close can add a cleanup failure, lifecycle
         // timings can change, and the proxy must settle its final scope.
         for (const [index, result] of results.entries()) {

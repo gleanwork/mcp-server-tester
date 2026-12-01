@@ -27,7 +27,6 @@ import { mkdir, mkdtemp, open, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALL_ARTIFACTS } from './allArtifacts.js';
-import { DesktopResetRecoveryFailure } from './desktopResetRecovery.js';
 import type {
   ClientArtifacts,
   ClientBatchRequest,
@@ -408,25 +407,12 @@ export async function openDesktopSession<Session>(
               adapter.resetRetryDelaysMs ?? []
             );
           } catch (error) {
-            let recovered: boolean | undefined;
-            try {
-              recovered = await adapter.recoverReset?.(current, index, error);
-            } catch (cause) {
-              throw new DesktopResetRecoveryFailure(
-                redactClientError(
-                  cause,
-                  secrets,
-                  'Desktop reset recovery failed.'
-                )
-              );
-            }
-            if (!recovered) throw error;
+            if (!(await adapter.recoverReset?.(current, index, error)))
+              throw error;
           }
           continuation = 'continue';
         } catch (error) {
           continuation = 'reset';
-          // Recovery failures were already redacted. Keep their type.
-          if (error instanceof DesktopResetRecoveryFailure) throw error;
           throw surfaceable(
             error,
             secrets,
@@ -643,7 +629,6 @@ async function runSessionBatch(
   try {
     let resetBeforeCase = false;
     let blocked: string | undefined;
-    let resetRecoveryFailed = false;
     const target = session.readiness;
     const readiness = target?.servers.length
       ? await checkServersReady(target.servers, {
@@ -675,20 +660,11 @@ async function runSessionBatch(
           await session.reset();
         } catch (error) {
           blocked = `Not submitted because ${theApp} could not be reset after an earlier failed case: ${redact(error, 'reset failed')}`;
-          resetRecoveryFailed = error instanceof DesktopResetRecoveryFailure;
         }
       }
       if (blocked) {
         // Without an app in a known state, nothing can be sent safely.
-        const result = notSubmitted(blocked);
-        results.push(result);
-        if (resetRecoveryFailed) {
-          result.telemetry = {
-            ...result.telemetry,
-            desktopResetRecoveryFailed: true,
-          };
-          await reportResult?.(index, redactedClientRun(result, secrets));
-        }
+        results.push(notSubmitted(blocked));
         continue;
       }
       await acquire?.(index);
