@@ -35,6 +35,7 @@ import type * as ChildProcess from 'node:child_process';
 import type * as FsPromises from 'node:fs/promises';
 import type { EvalConfig } from '../evalConfig.js';
 import type { MCPConfig } from '../../config/mcpConfig.js';
+import { runDesktopBatch } from '../desktopBatch.js';
 
 // Never write system files in a test. Route only the packaged image paths to
 // the test directory when checking the separately installed settings file.
@@ -61,7 +62,11 @@ vi.mock('../../mcp/clientFactory.js', () => ({
 const child = vi.hoisted(() => ({
   exec: vi.fn(),
   payloads: [] as string[],
-  responses: [] as Array<{ failed?: boolean; value?: unknown }>,
+  responses: [] as Array<{
+    failed?: boolean;
+    value?: unknown;
+    stderr?: string;
+  }>,
 }));
 vi.mock('node:child_process', () => ({ execFile: child.exec }));
 vi.mock('node:timers/promises', () => ({
@@ -137,7 +142,8 @@ beforeEach(async () => {
               action_count: 1,
               duration_ms: 1,
             }
-          )
+          ),
+          response?.stderr ?? ''
         );
       },
     },
@@ -1261,6 +1267,7 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
   it.each([
     ['task_not_stopped', 0],
     ['accessibility_scan_timeout', 4],
+    ['draft_not_cleared', 4],
   ] as const)(
     'does not restart for an ineligible reset receipt (%s, %d actions)',
     async (code, actions) => {
@@ -1282,6 +1289,105 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
     await prepared.dispose();
   });
 
+  it.each(['is blank', 'still shows a draft'] as const)(
+    'handles a retained draft when the restarted desktop %s',
+    async (afterRestart) => {
+      const { lifecycle } = await prepareOwned();
+      const prepared = await lifecycle;
+      child.exec.mockClear();
+      child.payloads.length = 0;
+      const draft = scanFailure('draft_not_cleared', 2);
+      const ready = {
+        value: { status: 'ready', action_count: 1, duration_ms: 1 },
+      };
+      child.responses.push(
+        {},
+        draft,
+        draft,
+        draft,
+        {},
+        ready,
+        afterRestart === 'is blank' ? ready : draft
+      );
+      const results = await runDesktopBatch(
+        {
+          name: 'Cowork',
+          lease: { directory, file: 'desktop.lock' },
+          secrets: [],
+          resetVerb: 'reset',
+          resetRetryDelaysMs: [0, 0],
+          async prepare() {
+            return prepared;
+          },
+          async runCase(_session, { input }, index) {
+            await linuxCoworkPlatform.submit(input.prompt, options());
+            return index === 0
+              ? {
+                  result: {
+                    finalText: '',
+                    events: [],
+                    error: 'uncertain submit',
+                  },
+                  continuation: 'reset',
+                }
+              : {
+                  result: { finalText: 'answer', events: [] },
+                  continuation: 'continue',
+                };
+          },
+          async reset() {
+            await linuxCoworkPlatform.reset!(options());
+          },
+          async recoverReset(session, _index, error) {
+            return session.recoverReset!(
+              error,
+              Date.now() + ownedResetRecoveryWindowMs({})
+            );
+          },
+          async dispose(session) {
+            await session?.dispose();
+          },
+        },
+        ['first', 'second'].map((prompt) => ({
+          caseId: prompt,
+          trial: 0,
+          input: { prompt, servers: [] },
+          config: { type: 'cowork' },
+        }))
+      );
+      const modes = child.exec.mock.calls.map(([command, args]) =>
+        command === RESTART ? 'restart' : String(args[2])
+      );
+      // Check the prefix through recovery; dispose can also restart to revoke grants.
+      expect(modes.slice(0, 7)).toEqual([
+        'submit',
+        'reset',
+        'reset',
+        'reset',
+        'restart',
+        'probe',
+        'reset',
+      ]);
+      const submitted = child.payloads.filter(
+        (payload) => payload && payload !== '{}'
+      );
+      const firstPrompt = JSON.stringify({ prompt: 'first' });
+      expect(results[0]!.error).toBe('uncertain submit');
+      if (afterRestart === 'is blank') {
+        expect(submitted).toEqual([
+          firstPrompt,
+          JSON.stringify({ prompt: 'second' }),
+        ]);
+        expect(results[1]!.finalText).toBe('answer');
+      } else {
+        expect(submitted).toEqual([firstPrompt]);
+        expect(results[1]!.error).toMatch(
+          /^Not submitted .*Cowork reset failed \(draft_not_cleared\); owned desktop recovery failed/
+        );
+      }
+    }
+  );
+
   it.each(['restart', 'probe', 'reset', 'deadline', 'settings'] as const)(
     'refuses to resume when owned recovery fails at %s',
     async (stage) => {
@@ -1290,7 +1396,11 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
       const error = await failedReset('accessibility_scan_timeout');
       child.exec.mockClear();
       if (stage === 'settings') await writeFile(file, '{}');
-      if (stage === 'restart') child.responses.push({ failed: true });
+      if (stage === 'restart')
+        child.responses.push({
+          failed: true,
+          stderr: 'Starting desktop\nCowork VM was not ready',
+        });
       if (stage === 'probe')
         child.responses.push({}, scanFailure('accessibility_scan_timeout'));
       if (stage === 'reset')
@@ -1300,7 +1410,11 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
           error,
           Date.now() + (stage === 'deadline' ? 1000 : 180_000)
         )
-      ).rejects.toThrow('owned desktop recovery failed');
+      ).rejects.toThrow(
+        stage === 'restart'
+          ? 'the desktop restart command did not succeed: Cowork VM was not ready'
+          : 'owned desktop recovery failed'
+      );
       const expected = {
         restart: ['restart'],
         probe: ['restart', 'probe'],
