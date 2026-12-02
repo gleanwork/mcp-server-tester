@@ -596,6 +596,42 @@ describe('composer text', () => {
     ).toBe(false);
   });
 
+  it('accepts the observed blank-line paragraph only between two plain paragraphs', async () => {
+    // Observed on Linux ChatGPT 26.1120.50957: `A\n\nB` exposes A, a paragraph
+    // whose whole text is one LF, then B.
+    const { bus, editor } = paragraphs(['First.', '\n', 'Second.']);
+    const desktop = desktopFor(bus);
+    const control = { ref: bus.ref(editor) } as AtspiChatgptNode;
+    expect(await read(bus, editor)).toBe('First.\nSecond.');
+    expect(await desktop.matchesPrompt(control, 'First.\n\nSecond.')).toBe(
+      true
+    );
+    for (const prompt of [
+      'First.Second.',
+      'First.\n\n\nSecond.',
+      'First.\n\nChanged.',
+      '- First.\n\nSecond.',
+    ])
+      expect(await desktop.matchesPrompt(control, prompt)).toBe(false);
+
+    for (const values of [
+      ['\n', 'First.', 'Second.'],
+      ['First.', 'Second.', '\n'],
+      ['First.', '\n', '\n', 'Second.'],
+      ['First.', '\n\n', 'Second.'],
+      ['First.', '\nSecond.'],
+      ['First.', '', 'Second.'],
+    ]) {
+      // No paragraph evidence: only the strict flat projection can match.
+      const fixture = paragraphs(values);
+      const strict = desktopFor(fixture.bus);
+      const node = { ref: fixture.bus.ref(fixture.editor) } as AtspiChatgptNode;
+      const flat = values.join('');
+      for (const prompt of ['First.\n\nSecond.', 'First.\nSecond.'])
+        expect(await strict.matchesPrompt(node, prompt)).toBe(prompt === flat);
+    }
+  });
+
   it('opens unchanged plain multiline prompts and sends once only after both structural readbacks', async () => {
     for (const separator of ['\n', '\n\n']) {
       const { bus, editor } = paragraphs();
