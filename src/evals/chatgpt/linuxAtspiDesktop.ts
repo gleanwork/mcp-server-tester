@@ -44,6 +44,7 @@ const EDITOR_ROLES = new Set([
   'paragraph',
 ]);
 const STATIC_ROLES = new Set(['static', 'static text']);
+const BLANK_PARAGRAPH = '\n';
 const XDOTOOL = '/usr/bin/xdotool';
 const TEXT_NODE_LIMIT = 256;
 const TEXT_DEPTH_LIMIT = 16;
@@ -360,8 +361,11 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
       if (characters.length !== count || hasLoneSurrogate(value))
         throw unavailable();
       read(value);
+      // Linux exposes the blank line of `A\n\nB` as its own paragraph whose
+      // whole text is one LF. Only the entry collector may use that marker.
       const plain =
-        role === 'paragraph' && !/[\r\n\ufffc]/u.test(value)
+        role === 'paragraph' &&
+        (value === BLANK_PARAGRAPH || !/[\r\n\ufffc]/u.test(value))
           ? value
           : undefined;
       const collectParagraphs =
@@ -405,15 +409,27 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         start = offset + 1;
       }
       append(characters.slice(start).join(''));
+      const blankSeparatorsValid = parts.every(
+        (part, index) =>
+          part !== BLANK_PARAGRAPH ||
+          (index > 0 &&
+            index < parts.length - 1 &&
+            parts[index - 1] !== BLANK_PARAGRAPH &&
+            parts[index + 1] !== BLANK_PARAGRAPH)
+      );
       if (
         collectParagraphs &&
         parts.length === characters.length &&
-        targets.size === parts.length
+        targets.size === parts.length &&
+        blankSeparatorsValid
       ) {
         // Reuse the one bounded expansion. Only verified distinct plain targets
         // add separators; all other shapes keep their strict flat projection.
-        append('\n'.repeat(parts.length - 1));
-        paragraphs = parts;
+        // A blank paragraph between two plain paragraphs is that boundary's
+        // second LF, not content.
+        const content = parts.filter((part) => part !== BLANK_PARAGRAPH);
+        append('\n'.repeat(content.length - 1));
+        paragraphs = content;
       }
       return plain;
     };

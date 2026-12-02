@@ -472,7 +472,11 @@ link must have one anchor and a distinct paragraph target, whose Text contains
 no object characters or line feeds. Readback projects each observed boundary as
 one LF. Both pre-Send checks also retain the paragraph structure: an observed
 boundary may represent exactly one or two original input LFs, as seen in the
-Linux editor. Paragraph contents, including spaces, must still match exactly.
+Linux editor. Linux can also expose the blank line of `A\n\nB` as its own
+linked paragraph whose whole Text is one LF. That marker counts only as the
+second LF of a boundary between two plain paragraphs; it is rejected at the
+start or end, when repeated, or with any other content. Paragraph contents,
+including spaces, must still match exactly.
 This rule does not use direct-child order or change the deep-link prompt.
 Native matching recognizes the same observed plain-paragraph serialization.
 Lists, indentation, rich blocks, empty paragraphs,
