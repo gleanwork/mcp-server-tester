@@ -250,7 +250,9 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     control: AtspiChatgptNode,
     prompt: string
   ): Promise<boolean> {
-    const { text, paragraphs } = await this.readComposer(control);
+    const { text, paragraphs, lines } = await this.readComposer(control);
+    // Exact plain-line evidence reproduces every LF; nothing is normalized.
+    if (lines !== undefined && lines === prompt) return true;
     return matchesPrompt(text, prompt, paragraphs);
   }
 
@@ -263,7 +265,11 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
   private async readComposer(
     control: AtspiChatgptNode,
     limit?: number
-  ): Promise<{ text: string; paragraphs?: readonly string[] }> {
+  ): Promise<{
+    text: string;
+    paragraphs?: readonly string[];
+    lines?: string;
+  }> {
     const byteLimit =
       limit === undefined ? INPUT_LIMIT : Math.min(limit, INPUT_LIMIT);
     let nodesRead = 0;
@@ -271,6 +277,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     let outputBytes = 0;
     const fragments: string[] = [];
     let paragraphs: string[] | undefined;
+    let lines: string | undefined;
     const unavailable = () => new DriverFailure('composer_text_unavailable');
 
     const append = (value: string) => {
@@ -409,6 +416,21 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         start = offset + 1;
       }
       append(characters.slice(start).join(''));
+      const linkedPlain =
+        collectParagraphs &&
+        parts.length === characters.length &&
+        targets.size === parts.length;
+      // An empty paragraph is not the observed blank-line form.
+      if (linkedPlain && parts.every((part) => part !== '')) {
+        // Linux exposes an unmarked plain prompt one line per paragraph, with
+        // each blank line as a one-LF paragraph (also at either end). Joining
+        // lines with LF reproduces that prompt exactly, leading spaces and tabs
+        // included; the caller still requires byte equality.
+        const exact = parts
+          .map((part) => (part === BLANK_PARAGRAPH ? '' : part))
+          .join('\n');
+        if (bytes(exact) <= byteLimit) lines = exact;
+      }
       const blankSeparatorsValid = parts.every(
         (part, index) =>
           part !== BLANK_PARAGRAPH ||
@@ -417,12 +439,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
             parts[index - 1] !== BLANK_PARAGRAPH &&
             parts[index + 1] !== BLANK_PARAGRAPH)
       );
-      if (
-        collectParagraphs &&
-        parts.length === characters.length &&
-        targets.size === parts.length &&
-        blankSeparatorsValid
-      ) {
+      if (linkedPlain && blankSeparatorsValid) {
         // Reuse the one bounded expansion. Only verified distinct plain targets
         // add separators; all other shapes keep their strict flat projection.
         // A blank paragraph between two plain paragraphs is that boundary's
@@ -439,6 +456,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
       return {
         text: paragraphs ? paragraphs.join('\n') : fragments.join(''),
         ...(paragraphs ? { paragraphs } : {}),
+        ...(lines !== undefined ? { lines } : {}),
       };
     } catch (error) {
       if (error instanceof DriverFailure) throw error;

@@ -483,6 +483,13 @@ Lists, indentation, rich blocks, empty paragraphs,
 three-or-more-LF separators, and leading or trailing LFs are not accepted by
 structural paragraph matching.
 
+Linux also exposes an unmarked plain prompt as exact lines: one linked plain
+paragraph per line, and one one-LF paragraph per blank line, including at either
+end. When every linked target has one of these forms, joining them with LF must
+reproduce the prompt byte for byte. That covers leading spaces, tabs, and runs of
+blank lines without any normalization. Empty paragraphs and any other
+role or content give no line evidence.
+
 All other literal text is unchanged, including whitespace, line feeds, and
 unresolved U+FFFC. Without explicit paragraph evidence, missing separators still
 fail the comparison. Send stays blocked until one of these bounded readback
@@ -548,7 +555,8 @@ must equal the submitted URL exactly after the supported Markdown unescaping.
 In the destination only, Linux may also store `&` as `\&`; that escape is not
 accepted in labels or ordinary text. Changed labels or destinations, malformed links, and arbitrary whitespace edits
 do not match. In the supported plain-paragraph subset, either one or two original
-LFs may be serialized as one LF. Line-final `&#x20;` preserves an actual space;
+LFs may be serialized as one LF. Line-final `&#x20;` preserves an actual space,
+and a line's first leading space or tab is stored as `&#x20;` or `&#x9;`;
 matching never trims that space or decodes arbitrary HTML entities. The new
 serialization allowances are refused in code, indented/list/quote containers,
 and raw HTML (including comments). Self-labelled-link decoding also refuses
