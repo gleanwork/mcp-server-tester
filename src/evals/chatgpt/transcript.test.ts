@@ -275,6 +275,81 @@ describe('marker-free native correlation', () => {
     );
   });
 
+  it('accepts Linux ampersand escapes only in verified self-labelled URL destinations', () => {
+    const url =
+      'https://example.test/doc?section_id=t.0&view=summary&mode=read';
+    const link = `[${url}](${url.replaceAll('&', '\\&')})`;
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    for (const [stored, prompt] of [
+      [`${link} Summarize this document.\n`, `${url} Summarize this document.`],
+      [`${link}&#x20;\nExplain it.\n`, `${url} \n\nExplain it.`],
+      [`${link.replaceAll('_', '\\_')}\n`, url],
+      [
+        `${link} and [https://example.test/other](https://example.test/other)\n`,
+        `${url} and https://example.test/other`,
+      ],
+    ] as const) {
+      expect(linux(stored, prompt)).toMatchObject({
+        complete: true,
+        promptMatch: 'native_markdown_escaped',
+        nativePromptSha256: createHash('sha256').update(stored).digest('hex'),
+      });
+      expect(
+        parseChatgptTranscript(serialize(exactTurn(stored)), exact(prompt))
+      ).toBeUndefined();
+    }
+  });
+
+  it('does not extend ampersand unescaping beyond a verified URL destination', () => {
+    const url = 'https://example.test/doc?a=1&b=2';
+    const destination = url.replace('&', '\\&');
+    const link = `[${url}](${destination})`;
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    for (const [stored, prompt] of [
+      ['literal \\&\n', 'literal &'],
+      [`${link} and \\&\n`, `${url} and &`],
+      [`${link} and \\q\n`, `${url} and \\q`],
+      [`[${url}](${destination.replace('b=2', 'b=3')})\n`, url],
+      [`[${destination}](${destination})\n`, url],
+      [`[${url}](${url.replace('&', '\\\\&')})\n`, url],
+      [`[${url}](${destination.replace('?', '\\?')})\n`, url],
+      [`![${url}](${destination})\n`, url],
+      [`[${url}](${destination} "title")\n`, url],
+    ] as const)
+      expect(linux(stored, prompt)).toBeUndefined();
+    for (const [prefix, suffix] of [
+      ['`', '`'],
+      ['~~~\n', '\n~~~'],
+      ['> ~~~\n> ', '\n> ~~~'],
+      ['    ', ''],
+      ['<!--\n', '\n-->'],
+      ['<pre>', '</pre>'],
+      ['[outer ', '](https://example.test/outer)'],
+    ] as const) {
+      expect(
+        linux(`${prefix}${link}${suffix}\n`, `${prefix}${url}${suffix}`)
+      ).toBeUndefined();
+      expect(
+        linux(`${prefix}${link}${suffix}\n`, `${prefix}${link}${suffix}`)
+          ?.complete
+      ).toBe(true);
+    }
+  });
+
   it('does not unwrap self-labelled links in code or nested Markdown links', () => {
     const link = '[https://example.test/docs](https://example.test/docs)';
     const url = 'https://example.test/docs';

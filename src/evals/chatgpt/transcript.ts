@@ -1158,7 +1158,8 @@ function contentText(value: unknown): string {
  * How the client's stored user message equals the submitted prompt. The app may
  * add one terminal LF. On Linux it may also backslash-escape Markdown
  * punctuation (observed: `ALL_TOOLS` stored as `ALL\\_TOOLS`) and wrap HTTP(S)
- * URLs in self-labelled Markdown links. Any other difference is not a match.
+ * URLs in self-labelled Markdown links, escaping `&` as `\&` in the destination
+ * only. Any other difference is not a match.
  */
 export type ChatgptPromptMatch =
   | 'exact'
@@ -1173,11 +1174,10 @@ function promptMatchKind(
   const body = stored.endsWith('\n') ? stored.slice(0, -1) : stored;
   if (body === prompt) return 'native_terminal_lf';
   if (!options.nativeMarkdownEscapes) return undefined;
-  // Every stored backslash must start a Markdown escape; after removing only
-  // verified native serialization, the text must equal the prompt exactly.
-  if (body.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '').includes('\\'))
-    return undefined;
-  if (unescapeMarkdown(body) === prompt) return 'native_markdown_escaped';
+  // Every remaining stored backslash must start a Markdown escape; after
+  // removing only verified native serialization, the text must equal the prompt.
+  if (!hasStrayBackslash(body) && unescapeMarkdown(body) === prompt)
+    return 'native_markdown_escaped';
   // New serialization allowances apply only to plain-text contexts. Link syntax
   // and entities inside code or raw HTML are literal content, not equivalents.
   // Refuse block containers too: their code fences need not begin a physical line.
@@ -1190,21 +1190,25 @@ function promptMatchKind(
   // Linux preserves a line-final space as this exact entity. Decode only that
   // observed position and spelling; never trim spaces or decode arbitrary HTML.
   const spaced = body.replace(/&#x20;(?=\n|$)/g, ' ');
-  if (unescapeMarkdown(spaced) === prompt) return 'native_markdown_escaped';
+  if (!hasStrayBackslash(spaced) && unescapeMarkdown(spaced) === prompt)
+    return 'native_markdown_escaped';
   // Match link syntax before unescaping: escaped brackets are literal text,
   // not native autolinks. Do not unwrap images, titles, or nested links.
+  // Linux also stores `&` as `\&` in the destination only. Decode it there,
+  // after the destination has been tokenized, never in labels or plain text.
   const unlinked = spaced.replace(
-    /(?<![\\![])\[(https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\]\((https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\)/g,
+    /(?<![\\![])\[(https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\]\((https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>&-]|[^\s\\[\]()<>])+)\)/g,
     (link: string, label: string, destination: string) => {
       const url = unescapeMarkdown(label);
-      return url === unescapeMarkdown(destination) && URL.canParse(url)
+      return url === unescapeLinkDestination(destination) && URL.canParse(url)
         ? label
         : link;
     }
   );
   if (
-    unlinked !== spaced &&
-    /[[\]]/.test(unlinked.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, ''))
+    hasStrayBackslash(unlinked) ||
+    (unlinked !== spaced &&
+      /[[\]]/.test(unlinked.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '')))
   )
     return undefined;
   const nativeText = unescapeMarkdown(unlinked);
@@ -1218,6 +1222,12 @@ function promptMatchKind(
 }
 function unescapeMarkdown(text: string): string {
   return text.replace(/\\([\\`*_{}[\]()#+.!:>-])/g, '$1');
+}
+function hasStrayBackslash(text: string): boolean {
+  return text.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '').includes('\\');
+}
+function unescapeLinkDestination(text: string): string {
+  return text.replace(/\\([\\`*_{}[\]()#+.!:>&-])/g, '$1');
 }
 function object(value: unknown): ObjectValue | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
