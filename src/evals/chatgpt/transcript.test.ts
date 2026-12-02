@@ -275,6 +275,404 @@ describe('marker-free native correlation', () => {
     );
   });
 
+  it('accepts Linux ampersand escapes only in verified self-labelled URL destinations', () => {
+    const url =
+      'https://example.test/doc?section_id=t.0&view=summary&mode=read';
+    const link = `[${url}](${url.replaceAll('&', '\\&')})`;
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    for (const [stored, prompt] of [
+      [`${link} Summarize this document.\n`, `${url} Summarize this document.`],
+      [`${link}&#x20;\nExplain it.\n`, `${url} \n\nExplain it.`],
+      [`${link.replaceAll('_', '\\_')}\n`, url],
+      [
+        `${link} and [https://example.test/other](https://example.test/other)\n`,
+        `${url} and https://example.test/other`,
+      ],
+    ] as const) {
+      expect(linux(stored, prompt)).toMatchObject({
+        complete: true,
+        promptMatch: 'native_markdown_escaped',
+        nativePromptSha256: createHash('sha256').update(stored).digest('hex'),
+      });
+      expect(
+        parseChatgptTranscript(serialize(exactTurn(stored)), exact(prompt))
+      ).toBeUndefined();
+    }
+  });
+
+  it('does not extend ampersand unescaping beyond a verified URL destination', () => {
+    const url = 'https://example.test/doc?a=1&b=2';
+    const destination = url.replace('&', '\\&');
+    const link = `[${url}](${destination})`;
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    for (const [stored, prompt] of [
+      ['literal \\&\n', 'literal &'],
+      [`${link} and \\&\n`, `${url} and &`],
+      [`${link} and \\q\n`, `${url} and \\q`],
+      [`[${url}](${destination.replace('b=2', 'b=3')})\n`, url],
+      [`[${destination}](${destination})\n`, url],
+      [`[${url}](${url.replace('&', '\\\\&')})\n`, url],
+      [`[${url}](${destination.replace('?', '\\?')})\n`, url],
+      [`![${url}](${destination})\n`, url],
+      [`[${url}](${destination} "title")\n`, url],
+    ] as const)
+      expect(linux(stored, prompt)).toBeUndefined();
+    for (const [prefix, suffix] of [
+      ['`', '`'],
+      ['~~~\n', '\n~~~'],
+      ['> ~~~\n> ', '\n> ~~~'],
+      ['    ', ''],
+      ['<!--\n', '\n-->'],
+      ['<pre>', '</pre>'],
+      ['[outer ', '](https://example.test/outer)'],
+    ] as const) {
+      expect(
+        linux(`${prefix}${link}${suffix}\n`, `${prefix}${url}${suffix}`)
+      ).toBeUndefined();
+      expect(
+        linux(`${prefix}${link}${suffix}\n`, `${prefix}${link}${suffix}`)
+          ?.complete
+      ).toBe(true);
+    }
+  });
+
+  it('does not unwrap self-labelled links in code or nested Markdown links', () => {
+    const link = '[https://example.test/docs](https://example.test/docs)';
+    const url = 'https://example.test/docs';
+    for (const [stored, prompt] of [
+      [`Explain \`${link}\`\n`, `Explain \`${url}\``],
+      [`\`\`\`\n${link}\n\`\`\`\n`, `\`\`\`\n${url}\n\`\`\``],
+      [`~~~\n${link}\n~~~\n`, `~~~\n${url}\n~~~`],
+      [`    ${link}\n`, `    ${url}`],
+      [
+        `[outer ${link}](https://example.test/outer)\n`,
+        `[outer ${url}](https://example.test/outer)`,
+      ],
+    ]) {
+      expect(
+        parseChatgptTranscript(
+          serialize(exactTurn(stored!)),
+          exact(prompt!),
+          0,
+          Infinity,
+          { nativeMarkdownEscapes: true }
+        )
+      ).toBeUndefined();
+    }
+  });
+
+  it('accepts only the observed Linux plain paragraph serialization', () => {
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    const prompt = 'https://example.test/help\n\nExplain this page.';
+    const stored =
+      '[https://example.test/help](https://example.test/help)\nExplain this page.\n';
+    expect(linux(stored, prompt)).toMatchObject({
+      complete: true,
+      promptMatch: 'native_markdown_escaped',
+    });
+    expect(
+      parseChatgptTranscript(serialize(exactTurn(stored)), exact(prompt))
+    ).toBeUndefined();
+    for (const [native, expected] of [
+      ['First\nSecond\n', 'First\n\n\nSecond'],
+      ['First\nSecond\n', '\nFirst\n\nSecond'],
+      ['First\nSecond\n', 'First\n\nSecond\n'],
+      ['First\nSecond\n', 'First \n\nSecond'],
+      ['First\nChanged\n', 'First\n\nSecond'],
+      ['- First\n- Second\n', '- First\n\n- Second'],
+      ['    First\n    Second\n', '    First\n\n    Second'],
+      ['First `code\ncontinued`\n', 'First `code\n\ncontinued`'],
+    ])
+      expect(linux(native!, expected!)).toBeUndefined();
+  });
+
+  it('does not decode space entities inside code or raw HTML', () => {
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    for (const [stored, prompt] of [
+      ['```\nvalue&#x20;\n```\n', '```\nvalue \n```'],
+      ['~~~\nvalue&#x20;\n~~~\n', '~~~\nvalue \n~~~'],
+      ['    value&#x20;\n', '    value '],
+      ['<pre>\nvalue&#x20;\n</pre>\n', '<pre>\nvalue \n</pre>'],
+    ])
+      expect(linux(stored!, prompt!)).toBeUndefined();
+    expect(
+      linux('```\nvalue&#x20;\n```\n', '```\nvalue&#x20;\n```')?.complete
+    ).toBe(true);
+  });
+
+  it('does not normalize links or entities in container code or HTML comments', () => {
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    const url = 'https://example.test/docs';
+    for (const [prefix, suffix] of [
+      ['> ~~~\n> ', '\n> ~~~'],
+      ['>     ', ''],
+      ['- ~~~\n  ', ''],
+      ['1. ~~~\n   ', ''],
+      ['<!--\n', '\n-->'],
+      ['<![CDATA[\n', '\n]]>'],
+      ['<?instruction\n', '\n?>'],
+    ]) {
+      const stored = `${prefix}[${url}](${url})${suffix}\n`;
+      expect(linux(stored, `${prefix}${url}${suffix}`)).toBeUndefined();
+      expect(
+        linux(`${prefix}value&#x20;${suffix}\n`, `${prefix}value ${suffix}`)
+      ).toBeUndefined();
+      expect(linux(stored, stored.slice(0, -1))?.complete).toBe(true);
+    }
+  });
+
+  it('accepts only the observed Linux line-final space entity without trimming', () => {
+    const prompt = 'Explain this token support. \nFind the documentation.';
+    const stored =
+      'Explain this token support.&#x20;\nFind the documentation.\n';
+    const linux = (native: string, expected = prompt) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(native)),
+        exact(expected),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    expect(linux(stored)).toMatchObject({
+      promptMatch: 'native_markdown_escaped',
+      complete: true,
+      response: 'done',
+    });
+    expect(
+      parseChatgptTranscript(serialize(exactTurn(stored)), exact(prompt))
+    ).toBeUndefined();
+    expect(linux(stored, prompt.replace(' \n', '\n'))).toBeUndefined();
+    expect(linux(stored.replace('&#x20;', '&#x09;'))).toBeUndefined();
+    expect(linux(stored.replace('&#x20;', '&#32;'))).toBeUndefined();
+    expect(linux('one&#x20;two\n', 'one two')).toBeUndefined();
+    expect(linux(stored.replace('\nFind', '\n\nFind'))).toBeUndefined();
+    const linked =
+      '[https://example.test/a](https://example.test/a)&#x20;\nExplain it.\n';
+    expect(
+      linux(linked, 'https://example.test/a \nExplain it.')?.complete
+    ).toBe(true);
+  });
+
+  it.each([
+    {
+      prompt:
+        'https://example.test/review/42 - review this change? https://example.test/review/42',
+      stored:
+        '[https://example.test/review/42](https://example.test/review/42) - review this change? [https://example.test/review/42](https://example.test/review/42)\n',
+    },
+    {
+      prompt: 'See http://example.test/docs',
+      stored: 'See [http://example.test/docs](http://example.test/docs)',
+    },
+    {
+      prompt: 'Find snake_case at https://example.test/snake_case?q=one#two',
+      stored:
+        'Find snake\\_case at [https://example.test/snake\\_case?q=one#two](https://example.test/snake_case?q=one#two)\n',
+    },
+    {
+      prompt: 'https://example.test/snake_case\n',
+      stored:
+        '[https://example.test/snake\\_case](https://example.test/snake\\_case)\n\n',
+    },
+  ])(
+    'accepts Linux self-labelled native HTTP(S) links: $prompt',
+    ({ prompt, stored }) => {
+      const transcript = parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+      expect(transcript).toMatchObject({
+        promptMatch: 'native_markdown_escaped',
+        nativePromptSha256: createHash('sha256').update(stored).digest('hex'),
+        complete: true,
+        response: 'done',
+      });
+      // The default/macOS policy does not unwrap links.
+      expect(
+        parseChatgptTranscript(serialize(exactTurn(stored)), exact(prompt))
+      ).toBeUndefined();
+    }
+  );
+
+  it.each([
+    ['https://example.test/docs', '[Docs](https://example.test/docs)'],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](https://example.test/other)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/other](https://example.test/docs)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/other](https://example.test/other)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](http://example.test/docs)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](https://EXAMPLE.test/docs)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](https://example.test/docs/)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](https://example.test/docs "title")',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](https://example.test/docs',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs] (https://example.test/docs)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs]( https://example.test/docs)',
+    ],
+    [
+      'https://example.test/docs',
+      '[[https://example.test/docs](https://example.test/docs)]',
+    ],
+    [
+      'https://example.test/docs',
+      '\\[https://example.test/docs\\]\\(https://example.test/docs\\)',
+    ],
+    [
+      '!https://example.test/docs',
+      '![https://example.test/docs](https://example.test/docs)',
+    ],
+    [
+      'ftp://example.test/docs',
+      '[ftp://example.test/docs](ftp://example.test/docs)',
+    ],
+    ['https://', '[https://](https://)'],
+    ['https://?q', '[https://?q](https://?q)'],
+    [
+      '[https://example.test/docs]',
+      '[[https://example.test/docs](https://example.test/docs)]',
+    ],
+    [
+      'https://example.test/docs',
+      ' [https://example.test/docs](https://example.test/docs)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](https://example.test/docs) \n',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](https://example.test/docs)\n\n',
+    ],
+    [
+      'See https://example.test/docs now',
+      'See  [https://example.test/docs](https://example.test/docs) now',
+    ],
+    [
+      'See https://example.test/docs now',
+      'See [https://example.test/docs](https://example.test/docs)\nnow',
+    ],
+    [
+      'https://example.test/snake_case',
+      '[https://example.test/snake\\_case](https://example.test/snake-case)',
+    ],
+    [
+      'https://example.test/docs',
+      '[https://example.test/docs](https://example.test/\\docs)',
+    ],
+  ])(
+    'rejects non-equivalent or malformed native links: %j / %j',
+    (prompt, stored) => {
+      expect(
+        parseChatgptTranscript(
+          serialize(exactTurn(stored)),
+          exact(prompt),
+          0,
+          Infinity,
+          { nativeMarkdownEscapes: true }
+        )
+      ).toBeUndefined();
+    }
+  );
+
+  it('retains time, unique-turn, and initial-message constraints for Linux autolinks', () => {
+    const prompt = 'https://example.test/docs';
+    const stored = `[${prompt}](${prompt})\n`;
+    const options = { nativeMarkdownEscapes: true };
+    const records = serialize(exactTurn(stored));
+    expect(
+      parseChatgptTranscript(records, exact(prompt), 1001, Infinity, options)
+    ).toBeUndefined();
+    expect(
+      parseChatgptTranscript(records, exact(prompt), 0, 999, options)
+    ).toBeUndefined();
+    expect(() =>
+      parseChatgptTranscript(
+        serialize([...exactTurn(stored, 'one'), ...exactTurn(stored, 'two')]),
+        exact(prompt),
+        0,
+        Infinity,
+        options
+      )
+    ).toThrow('Ambiguous');
+    expect(() =>
+      parseChatgptTranscript(
+        serialize([
+          ...exactTurn('Prior question', 'one'),
+          ...exactTurn(stored, 'two'),
+        ]),
+        exact(prompt),
+        0,
+        Infinity,
+        options
+      )
+    ).toThrow('initial user message');
+  });
+
   it('records the native single-terminal-LF form without general whitespace folding', () => {
     const transcript = parseChatgptTranscript(
       serialize(exactTurn('Find docs\n')),
@@ -395,97 +793,129 @@ describe('marker-free native correlation', () => {
       'non-empty'
     );
   });
-  it('only reads fresh files, and attributes repeated queries to separate sessions across baselines', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mst-chatgpt-exact-'));
-    try {
-      const old = join(root, 'rollout-old.jsonl');
-      await writeFile(old, 'private old data, not JSONL\n');
-      const before = await snapshotChatgptSessions(root);
-      await writeFile(old, 'changed old data, still not JSONL\n');
-      const first = join(root, 'rollout-first.jsonl');
-      await writeFile(first, serialize(exactTurn('Same query'), 'first'));
-      expect(
-        (await findChatgptTranscript(root, before, exact('Same query'), 0))
-          ?.transcript.sessionId
-      ).toBe('first');
-      const between = await snapshotChatgptSessions(root);
-      await writeFile(
-        join(root, 'rollout-second.jsonl'),
-        serialize(exactTurn('Same query', 'two'), 'second')
-      );
-      expect(
-        (await findChatgptTranscript(root, between, exact('Same query'), 0))
-          ?.transcript.sessionId
-      ).toBe('second');
-      await expect(
-        findChatgptTranscript(root, before, exact('Same query'), 0)
-      ).rejects.toMatchObject({
-        failureKind: 'ambiguous_matching_sessions',
-        message: expect.stringContaining('Ambiguous'),
-      });
-    } finally {
-      await rm(root, { recursive: true, force: true });
+  it.each([false, true])(
+    'only reads fresh files, and attributes repeated queries to separate sessions across baselines (autolinks: %s)',
+    async (nativeMarkdownEscapes) => {
+      const prompt = 'https://example.test/docs';
+      const stored = nativeMarkdownEscapes
+        ? `[${prompt}](${prompt})\n`
+        : prompt;
+      const options = { nativeMarkdownEscapes };
+      const root = await mkdtemp(join(tmpdir(), 'mst-chatgpt-exact-'));
+      try {
+        const old = join(root, 'rollout-old.jsonl');
+        await writeFile(old, 'private old data, not JSONL\n');
+        const before = await snapshotChatgptSessions(root);
+        await writeFile(old, 'changed old data, still not JSONL\n');
+        const first = join(root, 'rollout-first.jsonl');
+        await writeFile(first, serialize(exactTurn(stored), 'first'));
+        expect(
+          (await findChatgptTranscript(root, before, exact(prompt), 0, options))
+            ?.transcript.sessionId
+        ).toBe('first');
+        const between = await snapshotChatgptSessions(root);
+        await writeFile(
+          join(root, 'rollout-second.jsonl'),
+          serialize(exactTurn(stored, 'two'), 'second')
+        );
+        expect(
+          (
+            await findChatgptTranscript(
+              root,
+              between,
+              exact(prompt),
+              0,
+              options
+            )
+          )?.transcript.sessionId
+        ).toBe('second');
+        await expect(
+          findChatgptTranscript(root, before, exact(prompt), 0, options)
+        ).rejects.toMatchObject({
+          failureKind: 'ambiguous_matching_sessions',
+          message: expect.stringContaining('Ambiguous'),
+        });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     }
-  });
-  it('keeps a bound session/turn stable and still rejects a later duplicate session', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mst-chatgpt-bound-'));
-    try {
-      const path = join(root, 'rollout-first.jsonl');
-      const baseline = await snapshotChatgptSessions(root);
-      await writeFile(path, serialize(exactTurn('Same query').slice(0, -1)));
-      const first = (await findChatgptTranscript(
-        root,
-        baseline,
-        exact('Same query'),
-        0
-      ))!;
-      expect(first.transcript.complete).toBe(false);
-      const bound = {
-        path,
-        sessionId: first.transcript.sessionId,
-        turnId: first.transcript.turnId,
-      };
-      await writeFile(path, serialize(exactTurn('Same query')));
-      expect(
-        (
-          await findChatgptTranscript(root, baseline, exact('Same query'), 0, {
+  );
+  it.each([false, true])(
+    'keeps a bound session/turn stable and still rejects a later duplicate session (autolinks: %s)',
+    async (nativeMarkdownEscapes) => {
+      const prompt = 'https://example.test/docs';
+      const stored = nativeMarkdownEscapes ? `[${prompt}](${prompt})` : prompt;
+      const options = { nativeMarkdownEscapes };
+      const root = await mkdtemp(join(tmpdir(), 'mst-chatgpt-bound-'));
+      try {
+        const path = join(root, 'rollout-first.jsonl');
+        const baseline = await snapshotChatgptSessions(root);
+        await writeFile(path, serialize(exactTurn(stored).slice(0, -1)));
+        const first = (await findChatgptTranscript(
+          root,
+          baseline,
+          exact(prompt),
+          0,
+          options
+        ))!;
+        expect(first.transcript.complete).toBe(false);
+        const bound = {
+          path,
+          sessionId: first.transcript.sessionId,
+          turnId: first.transcript.turnId,
+        };
+        await writeFile(path, serialize(exactTurn(stored)));
+        expect(
+          (
+            await findChatgptTranscript(root, baseline, exact(prompt), 0, {
+              ...options,
+              bound,
+            })
+          )?.transcript.complete
+        ).toBe(true);
+        const duplicate = join(root, 'rollout-duplicate.jsonl');
+        await writeFile(
+          duplicate,
+          serialize(exactTurn(`${stored}\n`, 'other'), 'other')
+        );
+        await expect(
+          findChatgptTranscript(root, baseline, exact(prompt), 0, {
+            ...options,
             bound,
           })
-        )?.transcript.complete
-      ).toBe(true);
-      const duplicate = join(root, 'rollout-duplicate.jsonl');
-      await writeFile(
-        duplicate,
-        serialize(exactTurn('Same query\n', 'other'), 'other')
-      );
-      await expect(
-        findChatgptTranscript(root, baseline, exact('Same query'), 0, { bound })
-      ).rejects.toMatchObject({
-        failureKind: 'ambiguous_matching_sessions',
-        message: expect.stringContaining('Ambiguous'),
-      });
-      await rm(duplicate);
-      await writeFile(
-        path,
-        serialize(exactTurn('Same query', 'switched'), 'switched')
-      );
-      await expect(
-        findChatgptTranscript(root, baseline, exact('Same query'), 0, { bound })
-      ).rejects.toMatchObject({
-        failureKind: 'client_run_failed',
-        message: expect.stringContaining('Bound ChatGPT'),
-      });
-      await rm(path);
-      await expect(
-        findChatgptTranscript(root, baseline, exact('Same query'), 0, { bound })
-      ).rejects.toMatchObject({
-        failureKind: 'client_run_failed',
-        message: expect.stringContaining('Bound ChatGPT'),
-      });
-    } finally {
-      await rm(root, { recursive: true, force: true });
+        ).rejects.toMatchObject({
+          failureKind: 'ambiguous_matching_sessions',
+          message: expect.stringContaining('Ambiguous'),
+        });
+        await rm(duplicate);
+        await writeFile(
+          path,
+          serialize(exactTurn(stored, 'switched'), 'switched')
+        );
+        await expect(
+          findChatgptTranscript(root, baseline, exact(prompt), 0, {
+            ...options,
+            bound,
+          })
+        ).rejects.toMatchObject({
+          failureKind: 'client_run_failed',
+          message: expect.stringContaining('Bound ChatGPT'),
+        });
+        await rm(path);
+        await expect(
+          findChatgptTranscript(root, baseline, exact(prompt), 0, {
+            ...options,
+            bound,
+          })
+        ).rejects.toMatchObject({
+          failureKind: 'client_run_failed',
+          message: expect.stringContaining('Bound ChatGPT'),
+        });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     }
-  });
+  );
 });
 
 describe('ChatGPT native telemetry', () => {
