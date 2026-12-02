@@ -538,8 +538,9 @@ above, reported as `native_markdown_escaped`), a fresh session and turn for each
 query, and complete native final-answer/model/effort evidence. For example,
 Linux may store `https://example.test/docs` as
 `[https://example.test/docs](https://example.test/docs)`. The label and destination
-must equal the submitted URL exactly after the supported Markdown unescaping;
-changed labels or destinations, malformed links, and arbitrary whitespace edits
+must equal the submitted URL exactly after the supported Markdown unescaping.
+In the destination only, Linux may also store `&` as `\&`; that escape is not
+accepted in labels or ordinary text. Changed labels or destinations, malformed links, and arbitrary whitespace edits
 do not match. In the supported plain-paragraph subset, either one or two original
 LFs may be serialized as one LF. Line-final `&#x20;` preserves an actual space;
 matching never trims that space or decodes arbitrary HTML entities. The new
