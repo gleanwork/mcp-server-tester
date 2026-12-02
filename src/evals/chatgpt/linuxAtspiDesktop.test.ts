@@ -650,6 +650,81 @@ describe('composer text', () => {
     }
   });
 
+  it('accepts exact Linux plain lines, including indentation and blank-line runs', async () => {
+    // Observed on Linux ChatGPT 26.1120.50957: an unmarked plain prompt is one
+    // paragraph per line, a blank line is a paragraph whose Text is one LF.
+    for (const [values, prompt] of [
+      [
+        ['Explain:', '  at a.js:1', '  at b.js:2'],
+        'Explain:\n  at a.js:1\n  at b.js:2',
+      ],
+      [
+        ['Explain:', '    line one', '\tline two'],
+        'Explain:\n    line one\n\tline two',
+      ],
+      [['First.', '\n', ' lead line'], 'First.\n\n lead line'],
+      [['First.', '\n', '\n', 'Second.'], 'First.\n\n\nSecond.'],
+      [['First.', 'Second.', '\n'], 'First.\nSecond.\n'],
+      [['\n', 'First.'], '\nFirst.'],
+      [['First. ', 'Second '], 'First. \nSecond '],
+    ] as const) {
+      const fixture = paragraphs([...values]);
+      const desktop = desktopFor(fixture.bus);
+      const node = { ref: fixture.bus.ref(fixture.editor) } as AtspiChatgptNode;
+      expect(await desktop.matchesPrompt(node, prompt)).toBe(true);
+      for (const other of [
+        prompt.replace(/ (?=\S)/u, ''),
+        prompt.replaceAll('\t', '    '),
+        `${prompt}\n`,
+        prompt.replace('\n', '\n\n\n\n'),
+        prompt.trimStart() === prompt ? ` ${prompt}` : prompt.trimStart(),
+      ])
+        if (other !== prompt)
+          expect(await desktop.matchesPrompt(node, other)).toBe(false);
+    }
+    // Only plain paragraph targets and the exact one-LF marker are lines.
+    for (const values of [
+      ['First.', '', 'Second.'],
+      ['First.', '\n\n', 'Second.'],
+      ['First.', 'Second.\n'],
+    ]) {
+      const fixture = paragraphs(values);
+      const desktop = desktopFor(fixture.bus);
+      const node = { ref: fixture.bus.ref(fixture.editor) } as AtspiChatgptNode;
+      for (const prompt of ['First.\n\nSecond.', 'First.\nSecond.\n'])
+        expect(await desktop.matchesPrompt(node, prompt)).toBe(
+          prompt === values.join('')
+        );
+    }
+    const listed = paragraphs(['Explain:', '  at a.js:1']);
+    listed.items[1]!.role = 'list item';
+    const desktop = desktopFor(listed.bus);
+    const node = { ref: listed.bus.ref(listed.editor) } as AtspiChatgptNode;
+    expect(await desktop.matchesPrompt(node, 'Explain:\n  at a.js:1')).toBe(
+      false
+    );
+  });
+
+  it('sends an indented plain-line prompt once after both exact readbacks', async () => {
+    const { bus, editor } = paragraphs(['Explain:', '\n', '  at a.js:1']);
+    editor.value = '';
+    const desktop = desktopFor(bus);
+    const opened: string[] = [];
+    desktop.openPrompt = async (prompt) => {
+      opened.push(prompt);
+      editor.value = '\ufffc\ufffc\ufffc';
+    };
+    const prompt = 'Explain:\n\n  at a.js:1';
+    const driver = new ChatgptDriver(desktop, 60_000, 24);
+    expect((await driver.submit(prompt, 'chatgpt-work')).status).toBe(
+      'submitted'
+    );
+    expect(opened).toEqual([prompt]);
+    expect(bus.calls.filter(([method]) => method === 'doAction')).toEqual([
+      ['doAction', 'Send'],
+    ]);
+  });
+
   it('opens unchanged plain multiline prompts and sends once only after both structural readbacks', async () => {
     for (const separator of ['\n', '\n\n']) {
       const { bus, editor } = paragraphs();

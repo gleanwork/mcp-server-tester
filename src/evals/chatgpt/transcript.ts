@@ -1187,9 +1187,14 @@ function promptMatchKind(
     /<[!/?A-Za-z]/.test(body)
   )
     return undefined;
-  // Linux preserves a line-final space as this exact entity. Decode only that
-  // observed position and spelling; never trim spaces or decode arbitrary HTML.
-  const spaced = body.replace(/&#x20;(?=\n|$)/g, ' ');
+  // Linux preserves a line-final space, and a line's first leading space or
+  // tab, as these exact entities. Decode only those observed positions and
+  // spellings; never trim spaces or decode arbitrary HTML.
+  const spaced = body
+    .replace(/&#x20;(?=\n|$)/g, ' ')
+    .replace(/(^|\n)&#x(20|9);/g, (_entity, start: string, code: string) =>
+      code === '20' ? `${start} ` : `${start}\t`
+    );
   if (!hasStrayBackslash(spaced) && unescapeMarkdown(spaced) === prompt)
     return 'native_markdown_escaped';
   // Match link syntax before unescaping: escaped brackets are literal text,
