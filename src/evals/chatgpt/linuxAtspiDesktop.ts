@@ -28,6 +28,7 @@ import {
   DriverFailure,
   INPUT_LIMIT,
   available,
+  matchesPrompt,
   unique,
   type ChatgptLinuxDesktop,
   type ChatgptNode,
@@ -239,19 +240,36 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     if (!accepted) throw new DriverFailure('action_acknowledgement_uncertain');
   }
 
-  /**
-   * The composer's exact text. Prefers public Hypertext references. The
-   * structural fallback follows only a single direct child of a whole-marker
-   * owned composer node. Bounds both source reads and expanded output; never
-   * exports UI content.
-   */
+  /** Text projection: explicit adjacent paragraph boundaries use one LF. */
   async text(control: AtspiChatgptNode, limit?: number): Promise<string> {
+    return (await this.readComposer(control, limit)).text;
+  }
+
+  async matchesPrompt(
+    control: AtspiChatgptNode,
+    prompt: string
+  ): Promise<boolean> {
+    const { text, paragraphs } = await this.readComposer(control);
+    return matchesPrompt(text, prompt, paragraphs);
+  }
+
+  /**
+   * Prefers public Hypertext references. Only an entry made entirely of
+   * explicitly linked plain paragraphs supplies paragraph-boundary evidence.
+   * The structural fallback still follows only a single owned direct child.
+   * Bounds both source reads and expanded output; never exports UI content.
+   */
+  private async readComposer(
+    control: AtspiChatgptNode,
+    limit?: number
+  ): Promise<{ text: string; paragraphs?: readonly string[] }> {
     const byteLimit =
       limit === undefined ? INPUT_LIMIT : Math.min(limit, INPUT_LIMIT);
     let nodesRead = 0;
     let bytesRead = 0;
     let outputBytes = 0;
     const fragments: string[] = [];
+    let paragraphs: string[] | undefined;
     const unavailable = () => new DriverFailure('composer_text_unavailable');
 
     const append = (value: string) => {
@@ -293,7 +311,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
       ancestors: readonly string[],
       owned = false,
       isStatic = false
-    ): Promise<void> => {
+    ): Promise<string | undefined> => {
       this.remaining();
       if (
         ancestors.length >= TEXT_DEPTH_LIMIT ||
@@ -339,8 +357,19 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         throw unavailable();
       const value = await this.bus.text(ref, 0, count);
       const characters = [...value];
-      if (characters.length !== count) throw unavailable();
+      if (characters.length !== count || hasLoneSurrogate(value))
+        throw unavailable();
       read(value);
+      const plain =
+        role === 'paragraph' && !/[\r\n\ufffc]/u.test(value)
+          ? value
+          : undefined;
+      const collectParagraphs =
+        ancestors.length === 0 &&
+        role === 'entry' &&
+        /^\ufffc{2,}$/u.test(value);
+      const parts: string[] = [];
+      const targets = new Set<string>();
       if (!hasInterface(interfaces, 'Hypertext')) {
         if (
           value === '\ufffc' &&
@@ -348,7 +377,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         )
           return;
         append(value);
-        return;
+        return plain;
       }
       let start = 0;
       for (let offset = 0; offset < characters.length; offset++) {
@@ -367,18 +396,34 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         append(characters.slice(start, offset).join(''));
         const hyperlink = await this.bus.link(ref, link);
         if ((await this.bus.anchorCount(hyperlink)) !== 1) throw unavailable();
-        await expand(await this.bus.linkObject(hyperlink, 0), [
-          ...ancestors,
-          atspiId(ref),
-        ]);
+        const target = await this.bus.linkObject(hyperlink, 0);
+        const paragraph = await expand(target, [...ancestors, atspiId(ref)]);
+        if (collectParagraphs && paragraph !== undefined) {
+          parts.push(paragraph);
+          targets.add(atspiId(target));
+        }
         start = offset + 1;
       }
       append(characters.slice(start).join(''));
+      if (
+        collectParagraphs &&
+        parts.length === characters.length &&
+        targets.size === parts.length
+      ) {
+        // Reuse the one bounded expansion. Only verified distinct plain targets
+        // add separators; all other shapes keep their strict flat projection.
+        append('\n'.repeat(parts.length - 1));
+        paragraphs = parts;
+      }
+      return plain;
     };
 
     try {
       await expand(control.ref, [], true);
-      return fragments.join('');
+      return {
+        text: paragraphs ? paragraphs.join('\n') : fragments.join(''),
+        ...(paragraphs ? { paragraphs } : {}),
+      };
     } catch (error) {
       if (error instanceof DriverFailure) throw error;
       // Native errors can carry private text. Never propagate them.

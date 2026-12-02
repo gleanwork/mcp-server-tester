@@ -759,6 +759,115 @@ describe('setup (prepare)', () => {
   });
 });
 
+describe('paragraph-aware composer matching', () => {
+  it('accepts only evidenced plain paragraph boundaries, not normalized flat text', () => {
+    const paragraphs = ['Read https://example.com/report ', 'Then summarize.'];
+    const text = paragraphs.join('\n');
+    for (const separator of ['\n', '\n\n']) {
+      const prompt = paragraphs.join(separator);
+      expect(matchesPrompt(text, prompt, paragraphs)).toBe(true);
+    }
+    expect(matchesPrompt(text, paragraphs.join('\n\n'))).toBe(false);
+    expect(matchesPrompt(paragraphs.join(''), paragraphs.join('\n\n'))).toBe(
+      false
+    );
+    expect(
+      matchesPrompt(
+        text,
+        'Read https://example.com/report\nThen summarize.',
+        paragraphs
+      )
+    ).toBe(false);
+    expect(matchesPrompt(text, paragraphs.join('\n\n\n'), paragraphs)).toBe(
+      false
+    );
+    expect(
+      matchesPrompt(text, `${paragraphs.join('\n\n')}\n`, paragraphs)
+    ).toBe(false);
+    expect(
+      matchesPrompt(text, paragraphs.join('\n\n'), [...paragraphs].reverse())
+    ).toBe(false);
+    expect(
+      matchesPrompt(text, paragraphs.join('\n\n'), [paragraphs.join('')])
+    ).toBe(false);
+  });
+
+  it('preserves every plain paragraph and the existing inline-code representation', () => {
+    const paragraphs = ['Read a  b.', 'Then use x.', 'Finally summarize.'];
+    const prompt = 'Read a  b.\nThen use `x`.\n\nFinally summarize.';
+    expect(matchesPrompt(paragraphs.join('\n'), prompt, paragraphs)).toBe(true);
+    expect(
+      matchesPrompt(
+        paragraphs.join('\n'),
+        prompt.replace('a  b', 'a b'),
+        paragraphs
+      )
+    ).toBe(false);
+    expect(
+      matchesPrompt(paragraphs.join('\n'), prompt, paragraphs.slice(0, 2))
+    ).toBe(false);
+    const reversed = [...paragraphs].reverse();
+    expect(matchesPrompt(reversed.join('\n'), prompt, reversed)).toBe(false);
+  });
+
+  it('does not equate Setext headings with separate plain paragraphs', () => {
+    for (const underline of ['=', '==', '--']) {
+      const paragraphs = ['Title', underline];
+      for (const separator of ['\n', '\n\n'])
+        expect(
+          matchesPrompt(
+            paragraphs.join('\n'),
+            paragraphs.join(separator),
+            paragraphs
+          )
+        ).toBe(false);
+    }
+  });
+
+  it('does not use paragraph equivalence for indentation, lists, or rich blocks', () => {
+    for (const first of [
+      '  indented',
+      '\tindented',
+      '- item',
+      '* item',
+      '+ item',
+      '1. item',
+      '1) item',
+      '> quote',
+      '# heading',
+      '```code',
+      '~~~code',
+      'unclosed `code',
+      '``code``',
+      '---',
+      '| table |',
+    ]) {
+      const paragraphs = [first, 'Next.'];
+      expect(
+        matchesPrompt(
+          paragraphs.join('\n'),
+          paragraphs.join('\n\n'),
+          paragraphs
+        )
+      ).toBe(false);
+    }
+    for (const paragraphs of [
+      ['First\r', 'Next.'],
+      ['First\ufffc', 'Next.'],
+      ['First', ''],
+      ['First\ninside', 'Next.'],
+    ]) {
+      expect(
+        matchesPrompt(
+          paragraphs.join('\n'),
+          paragraphs.join('\n\n'),
+          paragraphs
+        )
+      ).toBe(false);
+    }
+  });
+});
+
 describe('submit', () => {
   it('selects the configured Work model before one Send', async () => {
     const desktop = new ModelDesktop();
