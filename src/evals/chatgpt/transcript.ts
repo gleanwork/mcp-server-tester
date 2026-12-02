@@ -8,6 +8,7 @@ import type { LLMToolCall } from '../mstClient/types.js';
 import type { ExternalClientTelemetry } from '../clientTelemetryTypes.js';
 import { NativeTranscriptError } from '../nativeTranscriptError.js';
 import type { ChatgptSurface } from './driver.js';
+import { plainPromptParagraphs } from './promptText.js';
 
 const MAX_FILES = 10_000;
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -48,8 +49,8 @@ export interface ChatgptTranscriptPolicy {
   /** Configured MCP labels; native `mcp__<label>` namespaces map back to them. */
   mcpServers?: readonly string[];
   /**
-   * Linux only: the app stores the prompt with Markdown punctuation
-   * backslash-escaped. Accept exactly that form (`native_markdown_escaped`).
+   * Linux only: the app backslash-escapes Markdown punctuation and may wrap
+   * HTTP(S) URLs in self-labelled links (`native_markdown_escaped`).
    */
   nativeMarkdownEscapes?: boolean;
 }
@@ -1156,8 +1157,8 @@ function contentText(value: unknown): string {
 /**
  * How the client's stored user message equals the submitted prompt. The app may
  * add one terminal LF. On Linux it may also backslash-escape Markdown
- * punctuation (observed: `ALL_TOOLS` stored as `ALL\\_TOOLS`). Any other
- * difference is not a match.
+ * punctuation (observed: `ALL_TOOLS` stored as `ALL\\_TOOLS`) and wrap HTTP(S)
+ * URLs in self-labelled Markdown links. Any other difference is not a match.
  */
 export type ChatgptPromptMatch =
   | 'exact'
@@ -1172,11 +1173,46 @@ function promptMatchKind(
   const body = stored.endsWith('\n') ? stored.slice(0, -1) : stored;
   if (body === prompt) return 'native_terminal_lf';
   if (!options.nativeMarkdownEscapes) return undefined;
-  // Every stored backslash must start a Markdown escape; the unescaped text
-  // must then equal the prompt exactly.
+  // Every stored backslash must start a Markdown escape; after removing only
+  // verified native serialization, the text must equal the prompt exactly.
   if (body.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '').includes('\\'))
     return undefined;
-  return unescapeMarkdown(body) === prompt
+  if (unescapeMarkdown(body) === prompt) return 'native_markdown_escaped';
+  // New serialization allowances apply only to plain-text contexts. Link syntax
+  // and entities inside code or raw HTML are literal content, not equivalents.
+  // Refuse block containers too: their code fences need not begin a physical line.
+  if (
+    body.includes('`') ||
+    /^(?:[ \t]+|>|[-+*](?: |$)|\d+[.)](?: |$)|~{3,})/m.test(body) ||
+    /<[!/?A-Za-z]/.test(body)
+  )
+    return undefined;
+  // Linux preserves a line-final space as this exact entity. Decode only that
+  // observed position and spelling; never trim spaces or decode arbitrary HTML.
+  const spaced = body.replace(/&#x20;(?=\n|$)/g, ' ');
+  if (unescapeMarkdown(spaced) === prompt) return 'native_markdown_escaped';
+  // Match link syntax before unescaping: escaped brackets are literal text,
+  // not native autolinks. Do not unwrap images, titles, or nested links.
+  const unlinked = spaced.replace(
+    /(?<![\\![])\[(https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\]\((https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\)/g,
+    (link: string, label: string, destination: string) => {
+      const url = unescapeMarkdown(label);
+      return url === unescapeMarkdown(destination) && URL.canParse(url)
+        ? label
+        : link;
+    }
+  );
+  if (
+    unlinked !== spaced &&
+    /[[\]]/.test(unlinked.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, ''))
+  )
+    return undefined;
+  const nativeText = unescapeMarkdown(unlinked);
+  if (nativeText === prompt) return 'native_markdown_escaped';
+  // The Linux editor serializes observed plain paragraph boundaries as one LF,
+  // even when the unchanged deep-link prompt separated them with two LFs.
+  const paragraphs = plainPromptParagraphs(prompt);
+  return paragraphs && nativeText === paragraphs.join('\n')
     ? 'native_markdown_escaped'
     : undefined;
 }
