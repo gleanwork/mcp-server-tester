@@ -11,6 +11,7 @@ import type { ChatgptSurface } from './driver.js';
 import {
   lineEdgeText,
   plainPromptParagraphs,
+  renderedTextKey,
   type ChatgptPromptWhitespace,
 } from './promptText.js';
 
@@ -1176,8 +1177,43 @@ export type ChatgptPromptMatch =
   | 'exact'
   | 'native_terminal_lf'
   | 'native_markdown_escaped'
-  | 'native_whitespace_normalized';
+  | 'native_whitespace_normalized'
+  | 'native_markdown_rendered';
 function promptMatchKind(
+  stored: string,
+  prompt: string,
+  options: ChatgptTranscriptPolicy
+): ChatgptPromptMatch | undefined {
+  const kind = serializedPromptMatchKind(stored, prompt, options);
+  if (
+    kind ||
+    !options.nativeMarkdownEscapes ||
+    options.promptWhitespace !== 'renderedText'
+  )
+    return kind;
+  // Opt-in (`promptWhitespace: renderedText`): the app stored its own Markdown
+  // serialization of the rendered prompt. Compare rendered content only, after
+  // dropping verified self-labelled link destinations and numeric character
+  // references, which carry no visible text of their own.
+  const key = renderedTextKey(prompt);
+  return key !== '' && renderedTextKey(renderedNativeText(stored)) === key
+    ? 'native_markdown_rendered'
+    : undefined;
+}
+/** A stored native message without self-labelled link destinations or numeric entities. */
+function renderedNativeText(stored: string): string {
+  return stored
+    .replace(
+      /\[([^[\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()<>]+)\)/g,
+      (link: string, label: string, destination: string) => {
+        const text = unescapeMarkdown(label);
+        const target = unescapeLinkDestination(destination);
+        return target === text || target === `mailto:${text}` ? label : link;
+      }
+    )
+    .replace(/&#(?:[xX][0-9a-fA-F]+|[0-9]+);/g, ' ');
+}
+function serializedPromptMatchKind(
   stored: string,
   prompt: string,
   options: ChatgptTranscriptPolicy
@@ -1231,7 +1267,11 @@ function promptMatchKind(
     return 'native_markdown_escaped';
   // Opt-in (`promptWhitespace: lineEdges`): the editor parsed the prompt as
   // Markdown and dropped line-edge spaces and blank lines, nothing else.
-  if (options.promptWhitespace !== 'lineEdges') return undefined;
+  if (
+    options.promptWhitespace !== 'lineEdges' &&
+    options.promptWhitespace !== 'renderedText'
+  )
+    return undefined;
   // The prompt is never blank (checked above), so neither is its key.
   return lineEdgeText(nativeText) === lineEdgeText(prompt)
     ? 'native_whitespace_normalized'
