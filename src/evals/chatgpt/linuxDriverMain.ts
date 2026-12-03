@@ -74,7 +74,9 @@ async function main(): Promise<void> {
     const promptWhitespace = values['prompt-whitespace'];
     if (
       (mode !== 'prepare' && mode !== 'submit') ||
-      (promptWhitespace !== 'exact' && promptWhitespace !== 'lineEdges')
+      (promptWhitespace !== 'exact' &&
+        promptWhitespace !== 'lineEdges' &&
+        promptWhitespace !== 'renderedText')
     )
       throw new DriverFailure('invalid_input');
     if (
