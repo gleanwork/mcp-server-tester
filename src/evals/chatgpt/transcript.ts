@@ -1222,10 +1222,15 @@ export function promptMatchKind(
         : link;
     }
   );
+  // Literal bracketed text (`[9:45 AM]`) is stored unescaped and may sit
+  // beside an unwrapped link. Any remaining link syntax (inline, reference,
+  // image, or definition) means a link was not, or not fully, unwrapped.
   if (
     hasStrayBackslash(unlinked) ||
     (unlinked !== spaced &&
-      /[[\]]/.test(unlinked.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '')))
+      /\]\s*[([]|!\[|^ {0,3}\[[^\]]*\]:/m.test(
+        unlinked.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '')
+      ))
   )
     return undefined;
   const nativeText = unescapeMarkdown(unlinked);

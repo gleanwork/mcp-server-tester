@@ -578,7 +578,10 @@ and a line's first leading space or tab is stored as `&#x20;` or `&#x9;`;
 matching never trims that space or decodes arbitrary HTML entities. The new
 serialization allowances are refused in code, indented/list/quote containers,
 and raw HTML (including comments). Self-labelled-link decoding also refuses
-images, titles, and nested links. Existing exact and backslash-escaped matches
+images, titles, and nested links, and any link syntax left after decoding
+(`](`, `][`, `![`, or a `[label]:` definition). Literal bracketed text, which
+the app stores unescaped (for example `[9:45 AM]`), may sit beside a decoded
+link. Existing exact and backslash-escaped matches
 remain unchanged. With `promptWhitespace: "lineEdges"` only, a native message
 that differs from the prompt solely in line-edge spaces and tabs or blank lines,
 after those serializations, is `native_whitespace_normalized`. This does not relax unique-session or bound-turn checks.
