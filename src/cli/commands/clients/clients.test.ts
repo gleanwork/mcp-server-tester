@@ -322,6 +322,7 @@ describe('mst clients', () => {
         'requireMcpCalls',
         'correlation',
         'maxActions',
+        'promptWhitespace',
         'computerUseModel',
         'rolloutTrace',
       ],
@@ -335,6 +336,7 @@ describe('mst clients', () => {
         'requireMcpCalls',
         'correlation',
         'maxActions',
+        'promptWhitespace',
         'computerUseModel',
       ],
     };

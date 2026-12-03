@@ -275,6 +275,60 @@ describe('marker-free native correlation', () => {
     );
   });
 
+  it('accepts Markdown-parsed line-edge whitespace only with promptWhitespace lineEdges', () => {
+    // Observed on Linux ChatGPT 26.1120.50957 for prompts with a URL.
+    const url = 'https://example.test/doc?a=1';
+    const link = `[${url}](${url})`;
+    const linux = (
+      stored: string,
+      prompt: string,
+      promptWhitespace?: 'exact' | 'lineEdges'
+    ) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true, promptWhitespace }
+      );
+    for (const [stored, prompt] of [
+      [`${link}\nSummarize this page.\n`, `${url}\n\n Summarize this page.`],
+      [`${link}\nSummarize this page.\n`, `${url}\n\n\n Summarize this page.`],
+      [`${link}\nSummarize it.\n`, `${url} \nSummarize it.`],
+      [
+        `Read this:\n${link}\nSummarize\\_it.\n`,
+        `Read this:\n${url}\n\n Summarize_it.`,
+      ],
+      [
+        `${link}\nFirst line\n${link}\nSecond\nThird\n`,
+        `${url} \n\nFirst line\n${url}\n\nSecond\nThird`,
+      ],
+    ] as const) {
+      expect(linux(stored, prompt, 'lineEdges')).toMatchObject({
+        complete: true,
+        promptMatch: 'native_whitespace_normalized',
+        nativePromptSha256: createHash('sha256').update(stored).digest('hex'),
+      });
+      expect(linux(stored, prompt)).toBeUndefined();
+      expect(linux(stored, prompt, 'exact')).toBeUndefined();
+    }
+    // Exact matches keep their own, stricter kind.
+    expect(
+      linux(`${link}\nSummarize it.\n`, `${url}\nSummarize it.`, 'lineEdges')
+    ).toMatchObject({ promptMatch: 'native_markdown_escaped' });
+    for (const [stored, prompt] of [
+      [`${link}\nSummarize it.\n`, `${url}\n\n summarize it.`],
+      [`${link}\nSummarize it.\n`, `${url}\n\n Summarize  it.`],
+      [`${link}\nSummarize it.\n`, `${url}x\n\n Summarize it.`],
+      [`${link}\nSummarize it.\n`, `Summarize it.\n\n${url}`],
+      [`${link}\nSummarize it.\nMore.\n`, `${url}\n\n Summarize it.`],
+      [`${link}\n- Summarize it.\n`, `${url}\n\n* Summarize it.`],
+      [`${link}\n\`code\`\n`, `${url}\n\n \`code\``],
+      [`${link}\n<b>x</b>\n`, `${url}\n\n <b>x</b>`],
+    ] as const)
+      expect(linux(stored, prompt, 'lineEdges')).toBeUndefined();
+  });
+
   it('accepts only the observed Linux line-initial whitespace entities', () => {
     // Observed on Linux ChatGPT 26.1120.50957 for unmarked plain prompts.
     const linux = (stored: string, prompt: string) =>
