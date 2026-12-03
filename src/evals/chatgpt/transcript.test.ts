@@ -495,6 +495,86 @@ describe('marker-free native correlation', () => {
       expect(linux(stored, prompt)).toBeUndefined();
   });
 
+  it('matches outside one-line inline code spans and keeps the spans verbatim', () => {
+    const url = 'https://example.test/docs';
+    const link = `[${url}](${url})`;
+    const linux = (
+      stored: string,
+      prompt: string,
+      promptWhitespace?: 'exact' | 'lineEdges'
+    ) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true, promptWhitespace }
+      );
+    // Observed on Linux ChatGPT 26.1120.50957: a URL beside inline code.
+    for (const [stored, prompt] of [
+      [
+        `Run \`npm test\` then open ${link}\n`,
+        `Run \`npm test\` then open ${url}`,
+      ],
+      [
+        `Use \`a_b\` and snake\\_case: ${link}\n`,
+        `Use \`a_b\` and snake_case: ${url}`,
+      ],
+      [`\`\`a\`b\`\` and ${link}\n`, `\`\`a\`b\`\` and ${url}`],
+      [`${link} \`[x](y)\` \\* \`\\_\`\n`, `${url} \`[x](y)\` * \`\\_\``],
+      [`a \\\` b ${link}\n`, `a \` b ${url}`],
+    ] as const)
+      expect(linux(stored, prompt)).toMatchObject({
+        complete: true,
+        promptMatch: 'native_markdown_escaped',
+      });
+    for (const [stored, prompt] of [
+      // Inside code, link syntax and escapes are literal.
+      [`\`${link}\` ${link}\n`, `\`${url}\` ${url}`],
+      [`\`a\\_b\` ${link}\n`, `\`a_b\` ${url}`],
+      // Unclear code boundaries.
+      [`a \` b ${link}\n`, `a \` b ${url}`],
+      [`\`a\nb\` ${link}\n`, `\`a\nb\` ${url}`],
+      [`\`\`\`\n${link}\n\`\`\`\n`, `\`\`\`\n${url}\n\`\`\``],
+      [`x \\\\\`y\` ${link}\n`, `x \\\`y\` ${url}`],
+      // With code present, whitespace allowances stay off.
+      [`\`x\` ${link}&#x20;\n`, `\`x\` ${url} `],
+      [`\`x\`\n&#x20; ${link}\n`, `\`x\`\n  ${url}`],
+    ] as const)
+      expect(linux(stored, prompt)).toBeUndefined();
+    expect(
+      linux(`\`x\`\n${link}\n`, `\`x\`\n\n ${url}`, 'lineEdges')
+    ).toBeUndefined();
+  });
+
+  it('decodes the observed \\< escape, and refuses unescaped HTML', () => {
+    const url = 'https://example.test/docs';
+    const link = `[${url}](${url})`;
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    // Observed on Linux ChatGPT 26.1120.50957 for a prompt quoting a tag.
+    for (const [stored, prompt] of [
+      ['Use \\<div class="x"> here\n', 'Use <div class="x"> here'],
+      [`See \\<b>x\\</b> at ${link}\n`, `See <b>x</b> at ${url}`],
+    ] as const)
+      expect(linux(stored, prompt)).toMatchObject({
+        complete: true,
+        promptMatch: 'native_markdown_escaped',
+      });
+    for (const [stored, prompt] of [
+      [`See <b>x</b> at ${link}\n`, `See <b>x</b> at ${url}`],
+      // An unescaped `<` before a link is raw HTML: no allowances.
+      [`See <b x=1> ${link}\n`, `See <b x=1> ${url}`],
+    ] as const)
+      expect(linux(stored, prompt)).toBeUndefined();
+  });
+
   it('unwraps native email autolinks, including inside literal brackets', () => {
     const linux = (stored: string, prompt: string) =>
       parseChatgptTranscript(
