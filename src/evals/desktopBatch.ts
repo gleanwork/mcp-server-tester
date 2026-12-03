@@ -458,7 +458,8 @@ export async function openDesktopSession<Session>(
 
 /**
  * Runs a desktop batch under the rules above. `reportResult` (the batch
- * context's) receives a redacted copy of each case's result as it finishes.
+ * context's) receives a redacted copy of each case's result as it finishes,
+ * and of each case the batch blocks, as not sent, when it blocks it.
  */
 export async function runDesktopBatch<Session>(
   adapter: DesktopClientAdapter<Session>,
@@ -664,7 +665,10 @@ async function runSessionBatch(
       }
       if (blocked) {
         // Without an app in a known state, nothing can be sent safely.
-        results.push(notSubmitted(blocked));
+        const result = notSubmitted(blocked);
+        results.push(result);
+        // Reported now: a worker that dies later still says it wasn't sent.
+        await reportResult?.(index, redactedClientRun(result, secrets));
         continue;
       }
       await acquire?.(index);
@@ -707,15 +711,23 @@ async function runSessionBatch(
             caseExecution: { status: 'failed', continuation: 'blocked' },
           },
         };
-        // The desktop is still up: keep what it showed.
-        results.push(await withDiagnosis(session, failed));
-      }
-      while (results.length < requests.length)
-        results.push(
-          notSubmitted(
+        // Reported before the diagnosis and cleanup, which a worker may not
+        // survive: the cases after the one that threw were never sent.
+        const unsent: ClientRunResult[] = [];
+        for (let index = results.length + 1; index < requests.length; index++) {
+          const result = notSubmitted(
             `Not submitted because the ${name} batch stopped: ${reason}`
-          )
-        );
+          );
+          unsent.push(result);
+          // The batch's results still carry it if this early report fails.
+          await reportResult?.(
+            index,
+            redactedClientRun(result, secrets)
+          )?.catch(() => {});
+        }
+        // The desktop is still up: keep what it showed.
+        results.push(await withDiagnosis(session, failed), ...unsent);
+      }
     } else {
       executionFailed = true;
       executionError = error;

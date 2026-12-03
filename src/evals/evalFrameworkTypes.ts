@@ -733,6 +733,12 @@ export interface ShardSpec {
   readonly bundleDir: string;
   /** A local directory the shard's result files are copied into. */
   readonly resultsDir: string;
+  /**
+   * 2 for the run of the trials a shard's first run never sent (ADR 0018),
+   * on a new machine; absent on a first run. A runner that names machines
+   * after `index` names this one differently.
+   */
+  readonly attempt?: number;
 }
 
 /** What a shard reports while it runs. */

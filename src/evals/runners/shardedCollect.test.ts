@@ -10,10 +10,12 @@ import {
   shardOf,
 } from './shardedCollect.js';
 import type { ClientRunResult } from '../evalFrameworkTypes.js';
-import { SHARD_PROTOCOL } from './protocol.js';
+import { SHARD_PROTOCOL, readShardBundle } from './protocol.js';
+import { batchFailure } from '../prepareClientBatch.js';
+import { infrastructureEnding } from '../trialEnding.js';
 import type { ResolvedRunner } from './builtinRunners.js';
 import type { EvalConfig } from '../evalConfig.js';
-import type { Runner } from '../evalFrameworkTypes.js';
+import type { Runner, ShardSpec } from '../evalFrameworkTypes.js';
 import type { CollectInRunnerOptions } from './shardedCollect.js';
 
 describe('requestGroups', () => {
@@ -506,6 +508,181 @@ describe('collectInRunner', () => {
       error:
         'Missing: shard 1 ended before this trial came back (the VM was preempted).',
       diagnostics: { failureKind: 'missing' },
+    });
+  });
+  describe('a shard whose trials were never sent (ADR 0018)', () => {
+    const unsent = batchFailure('cowork', "the desktop didn't come back");
+    /** Writes each of the bundle's requests the result `answer` gives it. */
+    async function answer(
+      shard: ShardSpec,
+      events: Parameters<Runner['runShard']>[1],
+      reply: (caseId: string) => {
+        result: ClientRunResult;
+        acquire?: boolean;
+      }
+    ) {
+      const bundle = await readShardBundle(shard.bundleDir);
+      for (const [b, batch] of bundle.batches.entries())
+        for (const [i, request] of batch.requests.entries()) {
+          const key = {
+            variant: batch.variant.name,
+            caseId: request.caseId,
+            trial: request.trial,
+          };
+          const { result, acquire } = reply(request.caseId);
+          if (acquire) await events.acquire?.(key);
+          const relative = `${b}/${i}.json`;
+          await fs.mkdir(path.join(shard.resultsDir, String(b)), {
+            recursive: true,
+          });
+          await fs.writeFile(
+            path.join(shard.resultsDir, relative),
+            JSON.stringify({
+              format: SHARD_PROTOCOL,
+              kind: 'client-result',
+              key,
+              result,
+            })
+          );
+          events.progress({
+            type: 'trial',
+            key,
+            status: result.error ? 'infra' : 'collected',
+            path: relative,
+          });
+        }
+      return bundle.batches.flatMap((batch) =>
+        batch.requests.map((request) => request.caseId)
+      );
+    }
+
+    it('runs them once more on a new machine, but not one a worker asked to start or a server stopped', async () => {
+      const runs: Array<{ attempt?: number; cases: string[] }> = [];
+      const answered = (caseId: string) => ({
+        result: { finalText: `answered ${caseId}`, events: [] },
+        acquire: true,
+      });
+      const log: string[] = [];
+      const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-gather-'));
+      dirs.push(workDir);
+      const gathered = await collectInRunner({
+        runner: fakeRunner(async (shard, events) => {
+          if (shard.attempt === 2) {
+            runs.push({
+              attempt: shard.attempt,
+              cases: await answer(shard, events, answered),
+            });
+            return { ...ok, collected: 2 };
+          }
+          runs.push({
+            cases: await answer(shard, events, (caseId) =>
+              caseId === 'a'
+                ? answered(caseId)
+                : caseId === 'b'
+                  ? // Asked to start: it may have reached the client.
+                    { result: unsent, acquire: true }
+                  : caseId === 'e'
+                    ? {
+                        result: {
+                          ...unsent,
+                          diagnostics: undefined,
+                          ending: infrastructureEnding('setup', 'not ready'),
+                        },
+                      }
+                    : { result: unsent }
+            ),
+          });
+          // The worker died after it recorded them.
+          return {
+            ok: false,
+            reason: 'the worker exited (code 1)',
+            collected: 1,
+            infra: 4,
+            cancelled: false,
+          };
+        }),
+        runId: 'run-1',
+        evalConfig: { name: 'gather' } as EvalConfig,
+        plugins: [],
+        groups: [
+          {
+            variant: { name: 'baseline' },
+            requests: ['a', 'b', 'c', 'd', 'e'].map((caseId) => ({
+              caseId,
+              trial: 0,
+              config: { type: 'api' },
+              input: { prompt: caseId, servers: [] },
+            })),
+          },
+        ],
+        secrets: {},
+        workDir,
+        signal: new AbortController().signal,
+        log: (line) => log.push(line),
+      });
+      expect(runs).toEqual([
+        { cases: ['a', 'b', 'c', 'd', 'e'] },
+        { attempt: 2, cases: ['c', 'd'] },
+      ]);
+      const result = (caseId: string) =>
+        gathered.result({ variant: 'baseline', caseId, trial: 0 });
+      expect(result('c').finalText).toBe('answered c');
+      expect(result('d').finalText).toBe('answered d');
+      expect(result('b').diagnostics).toEqual({ failureKind: 'not-submitted' });
+      expect(result('e').ending).toMatchObject({ broke: 'setup' });
+      expect(gathered.outcomes[0]).toMatchObject({
+        ok: false,
+        collected: 3,
+        infra: 2,
+        reason: 'the worker exited (code 1)',
+      });
+      expect(log).toContain(
+        'shard 1/1: 2 trial(s) were never sent; running them on a new machine'
+      );
+    });
+
+    it("runs them once more only once, and joins both runs' reasons and notes", async () => {
+      const attempts: Array<number | undefined> = [];
+      const gathered = await collect(
+        fakeRunner(async (shard, events) => {
+          attempts.push(shard.attempt);
+          await answer(shard, events, () => ({ result: unsent }));
+          return shard.attempt === 2
+            ? {
+                ok: false,
+                reason: 'the second container stopped',
+                note: 'second note',
+                collected: 0,
+                infra: 1,
+                cancelled: false,
+              }
+            : { ...ok, note: 'first note', collected: 0, infra: 1 };
+        }),
+        ['a']
+      );
+      expect(attempts).toEqual([undefined, 2]);
+      expect(
+        gathered.result({ variant: 'baseline', caseId: 'a', trial: 0 })
+          .diagnostics
+      ).toEqual({ failureKind: 'not-submitted' });
+      expect(gathered.outcomes[0]).toMatchObject({
+        ok: false,
+        reason: 'the second container stopped',
+        note: 'first note Rerun: second note',
+      });
+    });
+
+    it('does not run them again when the shard was cancelled', async () => {
+      let calls = 0;
+      await collect(
+        fakeRunner(async (shard, events) => {
+          calls += 1;
+          await answer(shard, events, () => ({ result: unsent }));
+          return { ...ok, collected: 0, infra: 1, cancelled: true };
+        }),
+        ['a']
+      );
+      expect(calls).toBe(1);
     });
   });
 });

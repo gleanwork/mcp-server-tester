@@ -181,6 +181,8 @@ export default plugin;
   };
   ```
 
+  A shard can run twice. When its first run ends with trials its client never received (the desktop wasn't available, or a reset failed and the rest were blocked), MST runs a shard with only those trials once more, with the same `index` and `attempt: 2` ([ADR 0018](./adr/0018-a-shard-runs-again-for-the-trials-it-never-sent.md)). A runner that names machines after `shard.index`, as above, should name the second one differently, and should free anything the first machine holds on its host before `dispose` returns.
+
   A runner whose machines are Docker hosts, such as cloud VMs, can leave the containers to the built-in `docker` runner, `dockerRunner` (from `./evals`):
   - **`setup`** creates one host and a Docker context for it, and calls `dockerRunner.setup!({ contexts: '<context>', image }, { log, plugins })` with the `plugins` its own `setup` was given. (`setup` is optional on `RunnerDefinition`, hence the `!`.) It then saves that host as the image new hosts boot from. `dockerRunner.open` checks that each context already has the image, and never builds or pulls it, so a host without the image fails every shard.
   - **`open`** returns a runner with `work: ['collect', 'grade']`. Its `runShard` passes both kinds of shard on, and without `work` it would run collect shards only, so `mst grade --runner` would refuse it.
