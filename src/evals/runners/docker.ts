@@ -708,10 +708,19 @@ async function waitForDesktop(
   );
 }
 
+/**
+ * How long copying a shard's results back may take. The copy runs after every
+ * trial and once more when the shard ends, and the shard waits for it: a
+ * context whose connection is gone but still accepts (an SSH or IAP tunnel
+ * whose far side died) would otherwise hold the shard, and the run, forever.
+ */
+const RESULTS_COPY_TIMEOUT_MS = 5 * 60_000;
+
 /** The channel to a container: the Docker CLI on its context. */
-function containerChannel(
+export function containerChannel(
   context: string | undefined,
-  name: string
+  name: string,
+  { copyTimeoutMs = RESULTS_COPY_TIMEOUT_MS }: { copyTimeoutMs?: number } = {}
 ): WorkerChannel {
   return {
     exec(argv, { stdin, signal }) {
@@ -733,7 +742,10 @@ function containerChannel(
       const kill = () => {
         child.kill('SIGKILL');
         // Killing `docker exec` leaves its process running in the container.
-        void docker(context, ['exec', name, 'pkill', '-f', 'mst collect']);
+        // Bounded, as the results copy is: the context may be the reason.
+        void docker(context, ['exec', name, 'pkill', '-f', 'mst collect'], {
+          signal: AbortSignal.timeout(RUNTIME_CLEANUP_TIMEOUT_MS),
+        });
       };
       if (signal.aborted) kill();
       else signal.addEventListener('abort', kill, { once: true });
@@ -787,8 +799,12 @@ function containerChannel(
     },
     async get(remoteDir, localDir) {
       await fs.mkdir(localDir, { recursive: true });
-      // Nothing to copy yet is fine: the trials are missing, not the run.
-      await docker(context, ['cp', `${name}:${remoteDir}/.`, localDir]);
+      // Nothing to copy yet is fine: the trials are missing, not the run. So
+      // is a copy that doesn't finish: the shard's trials that didn't come
+      // back are missing, for --resume.
+      await docker(context, ['cp', `${name}:${remoteDir}/.`, localDir], {
+        signal: AbortSignal.timeout(copyTimeoutMs),
+      });
     },
   };
 }
