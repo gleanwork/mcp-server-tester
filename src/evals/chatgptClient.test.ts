@@ -1319,6 +1319,44 @@ describe('ChatGPT V2 batch client', () => {
       unexpectedServers: ['other-plugin'],
     });
   });
+  it('keeps sending after completed turns that made no required MCP call', async () => {
+    let turn = 0;
+    vi.mocked(runChatgptTurn).mockImplementation(async () => {
+      turn += 1;
+      return {
+        success: true,
+        response: `answered without the server ${turn}`,
+        clientMetadata: {
+          ...metadata,
+          session: {
+            ...metadata.session,
+            id: `session-${turn}`,
+            turnId: `turn-${turn}`,
+          },
+        },
+        toolCalls: [],
+      };
+    });
+    const batch = ['one', 'two', 'three', 'four', 'five'].map((caseId) => ({
+      ...requests()[0]!,
+      caseId,
+      config: { ...config, requireMcpCalls: true },
+    }));
+    const transcripts = await collectClientBatch(
+      CHATGPT_CLIENT,
+      batch,
+      context
+    );
+    // Five measurement failures in a row are the model's; none is skipped.
+    expect(runChatgptTurn).toHaveBeenCalledTimes(5);
+    for (const transcript of transcripts) {
+      expect(transcript.error).toContain('without calling');
+      expect(transcript.telemetry?.caseExecution).toEqual({
+        status: 'completed',
+        continuation: 'allowed',
+      });
+    }
+  });
   it('measures three cases despite client-tool-only and wrong-server failures', async () => {
     vi.mocked(runChatgptTurn)
       .mockResolvedValueOnce({
