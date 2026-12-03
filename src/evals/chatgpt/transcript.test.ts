@@ -11,6 +11,7 @@ import {
   snapshotChatgptSessions,
 } from './transcript.js';
 import { NativeTranscriptError } from '../nativeTranscriptError.js';
+import type { ChatgptPromptWhitespace } from './promptText.js';
 
 const marker = 'MCP_SERVER_TESTER_test';
 function event(type: string, payload: Record<string, unknown>, ms = 1000) {
@@ -327,6 +328,60 @@ describe('marker-free native correlation', () => {
       [`${link}\n<b>x</b>\n`, `${url}\n\n <b>x</b>`],
     ] as const)
       expect(linux(stored, prompt, 'lineEdges')).toBeUndefined();
+  });
+
+  it('accepts the native Markdown of a rendered prompt by letters and digits only with promptWhitespace renderedText', () => {
+    const url = 'https://example.test/doc?a=1';
+    const linux = (
+      stored: string,
+      prompt: string,
+      promptWhitespace?: ChatgptPromptWhitespace,
+      nativeMarkdownEscapes = true
+    ) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes, promptWhitespace }
+      );
+    for (const [stored, prompt] of [
+      [
+        'Find docs:\n\n- onboarding guide\n- setup\n',
+        'Find docs:\n* onboarding guide\n* setup',
+      ],
+      [
+        '# Plan\n\n1. first step\n2. second step\n',
+        '# Plan\n1. first step\n2. second step',
+      ],
+      ['- parent\n  - child\\_item\n', '* parent\n    * child_item'],
+      [`- [${url}](${url})\n- \`code\`\n`, `* ${url}\n* \`code\``],
+      ['- [a@example.test](mailto:a@example.test)\n', '* a@example.test'],
+      ['- first&#32;item\n', '* first item'],
+    ] as const) {
+      expect(linux(stored, prompt, 'renderedText')).toMatchObject({
+        complete: true,
+        promptMatch: 'native_markdown_rendered',
+        nativePromptSha256: createHash('sha256').update(stored).digest('hex'),
+      });
+      for (const mode of [undefined, 'exact', 'lineEdges'] as const)
+        expect(linux(stored, prompt, mode)).toBeUndefined();
+      expect(linux(stored, prompt, 'renderedText', false)).toBeUndefined();
+    }
+    // Stricter matches keep their own kind.
+    expect(linux('Find docs.', 'Find docs.', 'renderedText')).toMatchObject({
+      promptMatch: 'exact',
+    });
+    for (const [stored, prompt] of [
+      ['- onboarding guide\n', '* onboarding guides'],
+      ['- onboarding guide\n', '* guide onboarding'],
+      ['1. first\n', '- first'],
+      [`[label](${url})\n`, 'label'],
+      [`[${url}x](${url})\n`, `${url}x`],
+      ['- &amp; item\n', '- & item'],
+      ['- -\n', '* *'],
+    ] as const)
+      expect(linux(stored, prompt, 'renderedText')).toBeUndefined();
   });
 
   it('accepts only the observed Linux line-initial whitespace entities', () => {
