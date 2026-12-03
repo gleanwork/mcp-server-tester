@@ -574,8 +574,10 @@ serialization allowances are refused in code, indented/list/quote containers,
 and raw HTML (including comments). Self-labelled-link decoding also refuses
 images, titles, and nested links, and any link syntax left after decoding
 (`](`, `][`, `![`, or a `[label]:` definition). Literal bracketed text, which
-the app stores unescaped (for example `[9:45 AM]`), may sit beside a decoded
-link. Existing exact and backslash-escaped matches
+the app stores unescaped (for example `[9:45 AM]` or `[note] (x)`), may sit
+beside or around a decoded link. Bare email addresses are decoded the same way
+from `[a@b.example](mailto:a@b.example)`; a `mailto:` query or a different
+address is refused. Existing exact and backslash-escaped matches
 remain unchanged. With `promptWhitespace: "lineEdges"` only, a native message
 that differs from the prompt solely in line-edge spaces and tabs or blank lines,
 after those serializations, is `native_whitespace_normalized`. This does not relax unique-session or bound-turn checks.
