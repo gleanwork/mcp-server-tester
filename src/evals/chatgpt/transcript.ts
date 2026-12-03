@@ -1210,25 +1210,39 @@ export function promptMatchKind(
   if (!hasStrayBackslash(spaced) && unescapeMarkdown(spaced) === prompt)
     return 'native_markdown_escaped';
   // Match link syntax before unescaping: escaped brackets are literal text,
-  // not native autolinks. Do not unwrap images, titles, or nested links.
+  // not native autolinks. Do not unwrap images or titles; a nested link
+  // leaves link syntax behind and is refused below. Email addresses are
+  // autolinked as `[a@b.c](mailto:a@b.c)`.
   // Linux also stores `&` as `\&` in the destination only. Decode it there,
   // after the destination has been tokenized, never in labels or plain text.
-  const unlinked = spaced.replace(
-    /(?<![\\![])\[(https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\]\((https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>&-]|[^\s\\[\]()<>])+)\)/g,
-    (link: string, label: string, destination: string) => {
-      const url = unescapeMarkdown(label);
-      return url === unescapeLinkDestination(destination) && URL.canParse(url)
-        ? label
-        : link;
-    }
-  );
+  const unlinked = spaced
+    .replace(
+      /(?<![\\!])\[(https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\]\((https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>&-]|[^\s\\[\]()<>])+)\)/g,
+      (link: string, label: string, destination: string) => {
+        const url = unescapeMarkdown(label);
+        return url === unescapeLinkDestination(destination) && URL.canParse(url)
+          ? label
+          : link;
+      }
+    )
+    .replace(
+      /(?<![\\!])\[((?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>@])+@(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>@])+)\]\(mailto:((?:\\[\\`*_{}[\]()#+.!:>&-]|[^\s\\[\]()<>])+)\)/g,
+      (link: string, label: string, destination: string) => {
+        const email = unescapeMarkdown(label);
+        return email === unescapeLinkDestination(destination) &&
+          /^[^\s@:/?#]+@[^\s@:/?#]+\.[^\s@:/?#]+$/.test(email)
+          ? label
+          : link;
+      }
+    );
   // Literal bracketed text (`[9:45 AM]`) is stored unescaped and may sit
   // beside an unwrapped link. Any remaining link syntax (inline, reference,
   // image, or definition) means a link was not, or not fully, unwrapped.
+  // CommonMark allows no whitespace after `]`, so `[note] (x)` is text.
   if (
     hasStrayBackslash(unlinked) ||
     (unlinked !== spaced &&
-      /\]\s*[([]|!\[|^ {0,3}\[[^\]]*\]:/m.test(
+      /\][([]|!\[|^ {0,3}\[[^\]]*\]:/m.test(
         unlinked.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '')
       ))
   )
