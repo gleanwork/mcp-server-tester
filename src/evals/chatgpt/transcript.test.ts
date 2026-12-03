@@ -358,6 +358,9 @@ describe('marker-free native correlation', () => {
       [`- [${url}](${url})\n- \`code\`\n`, `* ${url}\n* \`code\``],
       ['- [a@example.test](mailto:a@example.test)\n', '* a@example.test'],
       ['- first&#32;item\n', '* first item'],
+      // Observed: the app fences an indented block and names its language.
+      ['Explain:\n\n```yaml\nkey: value\n```\n', 'Explain:\n\n    key: value'],
+      ['```\nkey: value\n~~~~\n', '```python\nkey: value\n~~~~ text'],
     ] as const) {
       expect(linux(stored, prompt, 'renderedText')).toMatchObject({
         complete: true,
@@ -380,6 +383,10 @@ describe('marker-free native correlation', () => {
       [`[${url}x](${url})\n`, `${url}x`],
       ['- &amp; item\n', '- & item'],
       ['- -\n', '* *'],
+      // Only a fence line's info string is ignored.
+      ['```yaml\nkey: value\n```\n', '```\nkeys: value\n```'],
+      ['yaml\nkey: value\n', 'key: value'],
+      ['``` yaml ` x\nkey\n', '```\nkey'],
     ] as const)
       expect(linux(stored, prompt, 'renderedText')).toBeUndefined();
   });

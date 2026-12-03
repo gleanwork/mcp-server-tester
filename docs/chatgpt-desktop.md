@@ -508,7 +508,9 @@ editor's rendering of a Markdown prompt. The Linux editor renders list markers a
 the composer readback and the native user message must keep exactly the
 prompt's letters and digits (Unicode L and N, after NFC), in order. Before that
 comparison, the native message's self-labelled `http(s)`/`mailto:` link
-destinations and numeric character references are removed. Punctuation and
+destinations and numeric character references are removed, and code-fence info
+strings are removed from both the native message and the prompt (the app
+fences an indented code block and names a language of its own choosing). Punctuation and
 whitespace are not compared, so prefer `lineEdges` unless a dataset has
 Markdown lists, headings, or inline code. A lost, added, or reordered letter or
 digit (including an ordered list's renumbering, a link whose label differs from
