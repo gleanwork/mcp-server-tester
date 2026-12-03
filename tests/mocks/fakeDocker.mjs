@@ -142,6 +142,12 @@ if (command === 'image') {
   // Nothing logged.
 } else if (command === 'cp') {
   const [from, to] = rest;
+  // FAKE_DOCKER_CP_HANG: a copy out of a container never returns, as over a
+  // tunnel whose far side died but which still accepts connections.
+  if (process.env.FAKE_DOCKER_CP_HANG && /^[^/:]+:/.test(from)) {
+    setInterval(() => {}, 60_000);
+    await new Promise(() => {});
+  }
   const resolve = (value) => {
     const match = /^([^/:]+):(.*)$/.exec(value);
     return match ? path.join(containerRoot(match[1]), match[2]) : value;
