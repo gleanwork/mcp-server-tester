@@ -463,6 +463,9 @@ describe('marker-free native correlation', () => {
       [`[9:45 AM] Ana: see ${link}\n`, `[9:45 AM] Ana: see ${url}`],
       [`${link} [draft] and [v2]\n`, `${url} [draft] and [v2]`],
       [`Note [ ${link} ]\n`, `Note [ ${url} ]`],
+      [`[${link}]\n`, `[${url}]`],
+      [`see ([${link}])\n`, `see ([${url}])`],
+      [`[tag] (note) and [a] [b] ${link}\n`, `[tag] (note) and [a] [b] ${url}`],
     ] as const)
       expect(linux(stored, prompt)).toMatchObject({
         complete: true,
@@ -470,15 +473,9 @@ describe('marker-free native correlation', () => {
       });
     // Remaining link syntax still refuses, even when the text would match.
     for (const [stored, prompt] of [
-      // A link right after `[` is never unwrapped (unchanged).
-      [`[${link}]\n`, `[${url}]`],
       [
         `[label](https://example.test/x) ${link}\n`,
         `[label](https://example.test/x) ${url}`,
-      ],
-      [
-        `[label] (https://example.test/x) ${link}\n`,
-        `[label] (https://example.test/x) ${url}`,
       ],
       [`[label][ref] ${link}\n`, `[label][ref] ${url}`],
       [`![alt] ${link}\n`, `![alt] ${url}`],
@@ -490,6 +487,51 @@ describe('marker-free native correlation', () => {
         `[outer ${link}](https://example.test/outer)\n`,
         `[outer ${url}](https://example.test/outer)`,
       ],
+      [
+        `[${link}](https://example.test/outer)\n`,
+        `[${url}](https://example.test/outer)`,
+      ],
+    ] as const)
+      expect(linux(stored, prompt)).toBeUndefined();
+  });
+
+  it('unwraps native email autolinks, including inside literal brackets', () => {
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    const email = 'svc-runner@demo-proj.iam.example.test';
+    const link = `[${email}](mailto:${email})`;
+    // Observed on Linux ChatGPT 26.1120.50957 for an address in brackets.
+    for (const [stored, prompt] of [
+      [`Grant ${link} access\n`, `Grant ${email} access`],
+      [`Owner: [${link}] (see docs)\n`, `Owner: [${email}] (see docs)`],
+      [
+        '[first\\_last@example.test](mailto:first_last@example.test)\n',
+        'first_last@example.test',
+      ],
+    ] as const)
+      expect(linux(stored, prompt)).toMatchObject({
+        complete: true,
+        promptMatch: 'native_markdown_escaped',
+      });
+    for (const [stored, prompt] of [
+      // Label and destination must be the same address.
+      [`[${email}](mailto:other@example.test)\n`, email],
+      // Only bare addresses; not a mailto label or a query.
+      [`[mailto:${email}](mailto:${email})\n`, `mailto:${email}`],
+      [`[${email}](mailto:${email}?subject=x)\n`, email],
+      [`[name@host](mailto:name@host)\n`, 'name@host'],
+      [`![${email}](mailto:${email})\n`, email],
+      [
+        `[${link}](https://example.test/x)\n`,
+        `[${email}](https://example.test/x)`,
+      ],
+      [`\`${link}\`\n`, `\`${email}\``],
     ] as const)
       expect(linux(stored, prompt)).toBeUndefined();
   });
@@ -736,10 +778,6 @@ describe('marker-free native correlation', () => {
     ],
     ['https://', '[https://](https://)'],
     ['https://?q', '[https://?q](https://?q)'],
-    [
-      '[https://example.test/docs]',
-      '[[https://example.test/docs](https://example.test/docs)]',
-    ],
     [
       'https://example.test/docs',
       ' [https://example.test/docs](https://example.test/docs)',
