@@ -8,7 +8,11 @@ import type { LLMToolCall } from '../mstClient/types.js';
 import type { ExternalClientTelemetry } from '../clientTelemetryTypes.js';
 import { NativeTranscriptError } from '../nativeTranscriptError.js';
 import type { ChatgptSurface } from './driver.js';
-import { plainPromptParagraphs } from './promptText.js';
+import {
+  lineEdgeText,
+  plainPromptParagraphs,
+  type ChatgptPromptWhitespace,
+} from './promptText.js';
 
 const MAX_FILES = 10_000;
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -53,6 +57,11 @@ export interface ChatgptTranscriptPolicy {
    * HTTP(S) URLs in self-labelled links (`native_markdown_escaped`).
    */
   nativeMarkdownEscapes?: boolean;
+  /**
+   * `lineEdges` also accepts a native prompt that differs from the sent prompt
+   * only in line-edge spaces and tabs or blank lines. Default `exact`.
+   */
+  promptWhitespace?: ChatgptPromptWhitespace;
 }
 
 /** The app's namespace form of an MCP label: every non-alphanumeric character becomes `_`. */
@@ -1159,12 +1168,15 @@ function contentText(value: unknown): string {
  * add one terminal LF. On Linux it may also backslash-escape Markdown
  * punctuation (observed: `ALL_TOOLS` stored as `ALL\\_TOOLS`) and wrap HTTP(S)
  * URLs in self-labelled Markdown links, escaping `&` as `\&` in the destination
- * only. Any other difference is not a match.
+ * only. With `promptWhitespace: lineEdges`, lines may also differ only in
+ * line-edge spaces and tabs or blank lines (`native_whitespace_normalized`).
+ * Any other difference is not a match.
  */
 export type ChatgptPromptMatch =
   | 'exact'
   | 'native_terminal_lf'
-  | 'native_markdown_escaped';
+  | 'native_markdown_escaped'
+  | 'native_whitespace_normalized';
 function promptMatchKind(
   stored: string,
   prompt: string,
@@ -1221,8 +1233,14 @@ function promptMatchKind(
   // The Linux editor serializes observed plain paragraph boundaries as one LF,
   // even when the unchanged deep-link prompt separated them with two LFs.
   const paragraphs = plainPromptParagraphs(prompt);
-  return paragraphs && nativeText === paragraphs.join('\n')
-    ? 'native_markdown_escaped'
+  if (paragraphs && nativeText === paragraphs.join('\n'))
+    return 'native_markdown_escaped';
+  // Opt-in (`promptWhitespace: lineEdges`): the editor parsed the prompt as
+  // Markdown and dropped line-edge spaces and blank lines, nothing else.
+  if (options.promptWhitespace !== 'lineEdges') return undefined;
+  // The prompt is never blank (checked above), so neither is its key.
+  return lineEdgeText(nativeText) === lineEdgeText(prompt)
+    ? 'native_whitespace_normalized'
     : undefined;
 }
 function unescapeMarkdown(text: string): string {
