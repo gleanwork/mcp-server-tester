@@ -41,7 +41,7 @@ import type { ChatgptDesktop } from './desktop.js';
 import { clientPluginMcpServers } from '../clientPlugins.js';
 import { TRIAL_ENDING } from '../trialEnding.js';
 import type { TrialEnding } from '../../types/trialEnding.js';
-import { CHATGPT_STALL_MS, saveStallScreenshot } from './stallScreenshot.js';
+import { chatgptStallMs, saveStallScreenshot } from './stallScreenshot.js';
 import type { ChatgptAppConfig } from './config.js';
 import type {
   ClientMetadata,
@@ -404,7 +404,8 @@ async function stalledResult(
   state: ChatgptTurnState,
   found: { path: string; transcript: ChatgptTranscript },
   bound: ChatgptTranscriptBinding | undefined,
-  silentMs: number
+  silentMs: number,
+  stallMs: number
 ): Promise<ChatgptTurn> {
   const silentSeconds = Math.round(silentMs / 1000);
   const { evidenceDir } = state;
@@ -422,7 +423,7 @@ async function stalledResult(
       state,
       found,
       'timeout',
-      `ChatGPT turn stalled: its transcript was silent for ${silentSeconds}s (limit ${CHATGPT_STALL_MS / 1000}s).`
+      `ChatGPT turn stalled: its transcript was silent for ${silentSeconds}s (limit ${stallMs / 1000}s).`
     ),
     state,
     boundEvidence(bound)
@@ -497,6 +498,7 @@ export async function captureChatgptTurn(
   );
   // A rewrite that never finishes is a transcript failure, not a lost
   // submission. Keep what the bound turn recorded before it.
+  const stallMs = chatgptStallMs(config);
   const unfinishedRewrite = async (error: string): Promise<ChatgptTurn> => {
     const result = await withEvidence(
       latest
@@ -565,7 +567,7 @@ export async function captureChatgptTurn(
         if (!(error instanceof PendingChatgptRecordError)) throw error;
         pendingRecordSince ??= Date.now();
         pendingReads += 1;
-        if (Date.now() - pendingRecordSince >= CHATGPT_STALL_MS)
+        if (Date.now() - pendingRecordSince >= stallMs)
           return await unfinishedRewrite(
             'Native ChatGPT record rewrite did not complete within the stall deadline.'
           );
@@ -597,15 +599,13 @@ export async function captureChatgptTurn(
           progressKey = size;
           progressAtMs = Date.now();
         }
-        if (
-          !transcript.complete &&
-          Date.now() - progressAtMs >= CHATGPT_STALL_MS
-        )
+        if (!transcript.complete && Date.now() - progressAtMs >= stallMs)
           return await stalledResult(
             state,
             found,
             bound,
-            Date.now() - progressAtMs
+            Date.now() - progressAtMs,
+            stallMs
           );
         // Awaited here, so a mismatch it throws is classified below.
         if (transcript.complete)
