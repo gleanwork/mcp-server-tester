@@ -18,6 +18,7 @@ import {
   pickEnvironment,
 } from './linuxContract.js';
 import { linuxChatgptRuntime } from './linuxRuntime.js';
+import { chatgptPromptWhitespace } from './promptText.js';
 
 const FailurePhase = z.enum([
   'waiting-for-initial-ui',
@@ -255,6 +256,8 @@ export async function runLinuxChatgptDesktop(
           ),
           '--max-actions',
           String(maxActions),
+          '--prompt-whitespace',
+          chatgptPromptWhitespace(config),
           ...(openPrompt ? ['--open-fd', '3'] : []),
         ],
         {

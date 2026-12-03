@@ -490,6 +490,24 @@ reproduce the prompt byte for byte. That covers leading spaces, tabs, and runs o
 blank lines without any normalization. Empty paragraphs and any other
 role or content give no line evidence.
 
+A prompt the Linux editor parses as Markdown (for example, one with a URL) is
+not reproduced exactly: each line loses its leading and trailing spaces and
+tabs, blank lines disappear, and the app stores the paragraphs one LF apart.
+Every other character and the order of the lines are kept. By default MST
+refuses to send such a draft. To accept it, set the Linux-only, opt-in option:
+
+```json
+{ "client": "chatgpt", "clientOptions": { "promptWhitespace": "lineEdges" } }
+```
+
+With `lineEdges`, the composer readback (each linked paragraph, soft line breaks
+included, one LF apart) and the native user message must equal the prompt once
+all three are compared line by line without line-edge spaces and tabs and
+without blank lines. Any other difference, including a changed inner space,
+character, or line order, still blocks Send or the native match. The prompt
+handed to the app is unchanged; telemetry records the native match as
+`native_whitespace_normalized`. macOS rejects the option.
+
 All other literal text is unchanged, including whitespace, line feeds, and
 unresolved U+FFFC. Without explicit paragraph evidence, missing separators still
 fail the comparison. Send stays blocked until one of these bounded readback
@@ -561,7 +579,9 @@ matching never trims that space or decodes arbitrary HTML entities. The new
 serialization allowances are refused in code, indented/list/quote containers,
 and raw HTML (including comments). Self-labelled-link decoding also refuses
 images, titles, and nested links. Existing exact and backslash-escaped matches
-remain unchanged. This does not relax unique-session or bound-turn checks.
+remain unchanged. With `promptWhitespace: "lineEdges"` only, a native message
+that differs from the prompt solely in line-edge spaces and tabs or blank lines,
+after those serializations, is `native_whitespace_normalized`. This does not relax unique-session or bound-turn checks.
 UI text is never treated as an answer.
 Explicit `prompt_marker` correlation remains opt-in.
 

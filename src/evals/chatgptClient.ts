@@ -185,6 +185,16 @@ const schemaOf = (product: DesktopProduct) =>
         .meta({
           'x-defaultDescription': `macOS: ${CHATGPT_MAX_ACTIONS.darwin.default}; Linux: ${CHATGPT_MAX_ACTIONS.linux.default}`,
         }),
+      /**
+       * How exactly Linux must reproduce the prompt (`ChatgptPromptWhitespace`).
+       * `lineEdges` is opt-in and Linux only: it is checked on the trial's OS.
+       */
+      promptWhitespace: z
+        .enum(['exact', 'lineEdges'])
+        .default('exact')
+        .describe(
+          'Linux only. `exact` requires the composer and native transcript to reproduce the prompt, allowing only the observed serializations. `lineEdges` also accepts lines that differ only in leading or trailing spaces and tabs, or in blank lines: what the Linux editor does to a prompt it parses as Markdown.'
+        ),
       /** Gone: the action budget is `maxActions`. */
       nativeMaxActions: z
         .never({ message: maxActionsRenamed('nativeMaxActions') })
@@ -229,6 +239,7 @@ export function chatgptOptionIssues(
     maxActions?: unknown;
     plugins?: readonly unknown[];
     firstParty?: unknown;
+    promptWhitespace?: unknown;
   },
   os: NodeJS.Platform
 ): string[] {
@@ -259,6 +270,10 @@ export function chatgptOptionIssues(
   if (os !== 'linux' && options.plugins?.length)
     issues.push(
       `plugins install into the fresh profile ChatGPT runs on Linux, and this trial runs on ${on}, which runs the installed app.`
+    );
+  if (os !== 'linux' && options.promptWhitespace === 'lineEdges')
+    issues.push(
+      `promptWhitespace "lineEdges" matches what the Linux editor does to a Markdown prompt, and this trial runs on ${on}.`
     );
   return issues;
 }
@@ -389,6 +404,7 @@ function desktopAdapter(
         // accessibility automation on Linux.
         maxActions:
           config.maxActions ?? CHATGPT_MAX_ACTIONS[platform.os].default,
+        promptWhitespace: config.promptWhitespace,
         // Linux launches the app in the environment it is given.
         ...(platform.os === 'linux' ? { desktopEnvironment: environment } : {}),
         computerUseEnvironment: environment,

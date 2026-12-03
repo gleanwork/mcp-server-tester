@@ -276,6 +276,7 @@ describe('mst clients', () => {
         'firstParty',
         'correlation',
         'maxActions',
+        'promptWhitespace',
         'computerUseModel',
       ],
       'codex-app': [
@@ -289,6 +290,7 @@ describe('mst clients', () => {
         'firstParty',
         'correlation',
         'maxActions',
+        'promptWhitespace',
         'computerUseModel',
       ],
     };

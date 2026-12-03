@@ -60,6 +60,7 @@ import type {
 import type { LLMToolCall } from '../mstClient/types.js';
 import type { UsageMetrics } from '../../types/index.js';
 import type { ModelCall } from '../evalFrameworkTypes.js';
+import { chatgptPromptWhitespace } from './promptText.js';
 
 const POLL_INTERVAL_MS = 750;
 // Linux VMs may share a Cloud NAT IP. Pace read-only Cloud evidence requests.
@@ -626,6 +627,7 @@ export async function captureChatgptTurn(
             surface: chatgptSurface(config),
             mcpServers,
             nativeMarkdownEscapes: steps.nativeMarkdownEscapes,
+            promptWhitespace: chatgptPromptWhitespace(config),
             requireFreshSession: true,
             observedBeforeMs: Math.min(Date.now(), runDeadline),
             bound,

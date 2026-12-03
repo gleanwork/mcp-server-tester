@@ -33,6 +33,7 @@ import {
   type ChatgptLinuxDesktop,
   type ChatgptNode,
 } from './linuxDriver.js';
+import { lineEdgeText, type ChatgptPromptWhitespace } from './promptText.js';
 
 const APP_NAMES = new Set(['chatgpt', 'codex', 'codex-launcher']);
 const MAX_APPS = 128;
@@ -92,6 +93,8 @@ export interface AtspiChatgptOptions {
   connect?: () => Duplex;
   /** Tests: the mouse helper in place of /usr/bin/xdotool. */
   xdotool?: string;
+  /** `clientOptions.promptWhitespace`; default `exact`. */
+  promptWhitespace?: ChatgptPromptWhitespace;
 }
 
 export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode> {
@@ -102,6 +105,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
   private readonly now: () => number;
   private readonly connect: (() => Duplex) | undefined;
   private readonly xdotool: string;
+  private readonly promptWhitespace: ChatgptPromptWhitespace;
   private openUsed = false;
 
   constructor(options: AtspiChatgptOptions) {
@@ -112,6 +116,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     this.now = options.now ?? Date.now;
     this.connect = options.connect;
     this.xdotool = options.xdotool ?? XDOTOOL;
+    this.promptWhitespace = options.promptWhitespace ?? 'exact';
   }
 
   /** Milliseconds left, at most `cap`. */
@@ -250,10 +255,16 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     control: AtspiChatgptNode,
     prompt: string
   ): Promise<boolean> {
-    const { text, paragraphs, lines } = await this.readComposer(control);
+    const { text, paragraphs, lines, softText } =
+      await this.readComposer(control);
     // Exact plain-line evidence reproduces every LF; nothing is normalized.
     if (lines !== undefined && lines === prompt) return true;
-    return matchesPrompt(text, prompt, paragraphs);
+    if (matchesPrompt(text, prompt, paragraphs)) return true;
+    if (this.promptWhitespace !== 'lineEdges') return false;
+    // Opt-in: the editor parsed the prompt as Markdown, keeping every other
+    // character and line in order but not line-edge spaces or blank lines.
+    const key = lineEdgeText(prompt);
+    return key !== '' && lineEdgeText(softText ?? text) === key;
   }
 
   /**
@@ -269,6 +280,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     text: string;
     paragraphs?: readonly string[];
     lines?: string;
+    softText?: string;
   }> {
     const byteLimit =
       limit === undefined ? INPUT_LIMIT : Math.min(limit, INPUT_LIMIT);
@@ -278,6 +290,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     const fragments: string[] = [];
     let paragraphs: string[] | undefined;
     let lines: string | undefined;
+    let softText: string | undefined;
     const unavailable = () => new DriverFailure('composer_text_unavailable');
 
     const append = (value: string) => {
@@ -368,13 +381,11 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
       if (characters.length !== count || hasLoneSurrogate(value))
         throw unavailable();
       read(value);
-      // Linux exposes the blank line of `A\n\nB` as its own paragraph whose
-      // whole text is one LF. Only the entry collector may use that marker.
+      // A paragraph's own text, for the entry collector only. Linux exposes the
+      // blank line of `A\n\nB` as a paragraph whose whole text is one LF, and a
+      // Markdown paragraph's soft line breaks as LFs inside its text.
       const plain =
-        role === 'paragraph' &&
-        (value === BLANK_PARAGRAPH || !/[\r\n\ufffc]/u.test(value))
-          ? value
-          : undefined;
+        role === 'paragraph' && !/[\r\ufffc]/u.test(value) ? value : undefined;
       const collectParagraphs =
         ancestors.length === 0 &&
         role === 'entry' &&
@@ -416,10 +427,18 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         start = offset + 1;
       }
       append(characters.slice(start).join(''));
-      const linkedPlain =
+      const linked =
         collectParagraphs &&
         parts.length === characters.length &&
         targets.size === parts.length;
+      if (linked) {
+        // Line-edge evidence only: paragraphs in order, one LF apart.
+        const soft = parts.join('\n');
+        if (bytes(soft) <= byteLimit) softText = soft;
+      }
+      const linkedPlain =
+        linked &&
+        parts.every((part) => part === BLANK_PARAGRAPH || !part.includes('\n'));
       // An empty paragraph is not the observed blank-line form.
       if (linkedPlain && parts.every((part) => part !== '')) {
         // Linux exposes an unmarked plain prompt one line per paragraph, with
@@ -457,6 +476,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         text: paragraphs ? paragraphs.join('\n') : fragments.join(''),
         ...(paragraphs ? { paragraphs } : {}),
         ...(lines !== undefined ? { lines } : {}),
+        ...(softText !== undefined ? { softText } : {}),
       };
     } catch (error) {
       if (error instanceof DriverFailure) throw error;
