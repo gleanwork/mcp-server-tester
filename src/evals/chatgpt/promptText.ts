@@ -1,4 +1,35 @@
 /**
+ * How exactly the Linux app must reproduce a prompt (`clientOptions.promptWhitespace`).
+ * `exact` (the default) allows only the bounded serializations documented in
+ * docs/chatgpt-desktop.md. `lineEdges` also accepts a prompt whose lines differ
+ * only in leading or trailing spaces and tabs, or in blank lines: what the
+ * Linux editor does to a prompt it parses as Markdown (one with a URL, say).
+ */
+export type ChatgptPromptWhitespace = 'exact' | 'lineEdges';
+
+/** A trial's prompt whitespace mode; anything but `lineEdges` is `exact`. */
+export function chatgptPromptWhitespace(config: {
+  options?: Record<string, unknown>;
+}): ChatgptPromptWhitespace {
+  return config.options?.promptWhitespace === 'lineEdges'
+    ? 'lineEdges'
+    : 'exact';
+}
+
+/**
+ * A prompt's line-edge-insensitive form: each line without its leading and
+ * trailing spaces and tabs, and no blank lines. Every other character, and the
+ * order of the lines, is kept; it is a comparison key, never sent.
+ */
+export function lineEdgeText(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/^[ \t]+|[ \t]+$/g, ''))
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
+/**
  * The observed Linux plain-paragraph subset, not a Markdown renderer.
  * One or two input LFs separate paragraphs; contents and spaces stay exact.
  * Rich blocks, indentation, empty paragraphs, and multiline code fail closed.

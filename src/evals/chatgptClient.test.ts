@@ -971,6 +971,19 @@ describe('ChatGPT V2 batch client', () => {
       'plugins install into the fresh profile ChatGPT runs on Linux, and this trial runs on macOS, which runs the installed app.',
     ]);
   });
+  it('allows promptWhitespace lineEdges only on Linux', () => {
+    expect(
+      chatgptOptionIssues({ promptWhitespace: 'lineEdges' }, 'linux')
+    ).toEqual([]);
+    expect(
+      chatgptOptionIssues({ promptWhitespace: 'exact' }, 'darwin')
+    ).toEqual([]);
+    expect(
+      chatgptOptionIssues({ promptWhitespace: 'lineEdges' }, 'darwin')
+    ).toEqual([
+      'promptWhitespace "lineEdges" matches what the Linux editor does to a Markdown prompt, and this trial runs on macOS.',
+    ]);
+  });
   it("checks maxActions against the trial OS's range, which says its default", () => {
     for (const maxActions of [1, 64])
       for (const os of ['darwin', 'linux'] as const)
