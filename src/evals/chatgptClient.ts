@@ -190,10 +190,10 @@ const schemaOf = (product: DesktopProduct) =>
        * `lineEdges` is opt-in and Linux only: it is checked on the trial's OS.
        */
       promptWhitespace: z
-        .enum(['exact', 'lineEdges'])
+        .enum(['exact', 'lineEdges', 'renderedText'])
         .default('exact')
         .describe(
-          'Linux only. `exact` requires the composer and native transcript to reproduce the prompt, allowing only the observed serializations. `lineEdges` also accepts lines that differ only in leading or trailing spaces and tabs, or in blank lines: what the Linux editor does to a prompt it parses as Markdown.'
+          "Linux only. `exact` requires the composer and native transcript to reproduce the prompt, allowing only the observed serializations. `lineEdges` also accepts lines that differ only in leading or trailing spaces and tabs, or in blank lines: what the Linux editor does to a prompt it parses as Markdown. `renderedText` also accepts the editor's rendering of a Markdown prompt (lists, headings, code, emphasis, escapes) when it keeps every letter and digit in order; the native match is then `native_markdown_rendered`."
         ),
       /** Gone: the action budget is `maxActions`. */
       nativeMaxActions: z
@@ -271,9 +271,13 @@ export function chatgptOptionIssues(
     issues.push(
       `plugins install into the fresh profile ChatGPT runs on Linux, and this trial runs on ${on}, which runs the installed app.`
     );
-  if (os !== 'linux' && options.promptWhitespace === 'lineEdges')
+  if (
+    os !== 'linux' &&
+    (options.promptWhitespace === 'lineEdges' ||
+      options.promptWhitespace === 'renderedText')
+  )
     issues.push(
-      `promptWhitespace "lineEdges" matches what the Linux editor does to a Markdown prompt, and this trial runs on ${on}.`
+      `promptWhitespace "${options.promptWhitespace}" matches what the Linux editor does to a Markdown prompt, and this trial runs on ${on}.`
     );
   return issues;
 }

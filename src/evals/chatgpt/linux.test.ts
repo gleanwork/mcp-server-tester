@@ -362,6 +362,8 @@ describe('Linux ChatGPT runtime adapter', () => {
     [undefined, 'exact'],
     ['exact', 'exact'],
     ['lineEdges', 'lineEdges'],
+    ['renderedText', 'renderedText'],
+    ['other', 'exact'],
   ])(
     'gives the native automation promptWhitespace %s as %s',
     async (promptWhitespace, mode) => {

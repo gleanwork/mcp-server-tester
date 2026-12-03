@@ -508,6 +508,19 @@ character, or line order, still blocks Send or the native match. The prompt
 handed to the app is unchanged; telemetry records the native match as
 `native_whitespace_normalized`. macOS rejects the option.
 
+`"promptWhitespace": "renderedText"` includes `lineEdges` and also accepts the
+editor's rendering of a Markdown prompt. The Linux editor renders list markers as
+`• ` or `1. ` text, and drops heading, code, emphasis, and escape syntax. Then
+the composer readback and the native user message must keep exactly the
+prompt's letters and digits (Unicode L and N, after NFC), in order. Before that
+comparison, the native message's self-labelled `http(s)`/`mailto:` link
+destinations and numeric character references are removed. Punctuation and
+whitespace are not compared, so prefer `lineEdges` unless a dataset has
+Markdown lists, headings, or inline code. A lost, added, or reordered letter or
+digit (including an ordered list's renumbering, a link whose label differs from
+its destination, or a named entity) still blocks Send or the native match.
+Telemetry records such a native match as `native_markdown_rendered`.
+
 All other literal text is unchanged, including whitespace, line feeds, and
 unresolved U+FFFC. Without explicit paragraph evidence, missing separators still
 fail the comparison. Send stays blocked until one of these bounded readback
@@ -589,7 +602,10 @@ from `[a@b.example](mailto:a@b.example)`; a `mailto:` query or a different
 address is refused. Existing exact and backslash-escaped matches
 remain unchanged. With `promptWhitespace: "lineEdges"` only, a native message
 that differs from the prompt solely in line-edge spaces and tabs or blank lines,
-after those serializations, is `native_whitespace_normalized`. This does not relax unique-session or bound-turn checks.
+after those serializations, is `native_whitespace_normalized`. With
+`promptWhitespace: "renderedText"` only, a native message that keeps the
+prompt's letters and digits in order, as described above, is
+`native_markdown_rendered`. Neither relaxes unique-session or bound-turn checks.
 UI text is never treated as an answer.
 Explicit `prompt_marker` correlation remains opt-in.
 
