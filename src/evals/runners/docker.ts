@@ -730,10 +730,19 @@ async function waitForDesktop(
 /** How `docker cp` says a path isn't in the container. */
 const MISSING_PATH = 'Could not find the file';
 
+/**
+ * How long copying a shard's results back may take. The copy runs after every
+ * trial and once more when the shard ends, and the shard waits for it: a
+ * context whose connection is gone but still accepts (an SSH or IAP tunnel
+ * whose far side died) would otherwise hold the shard, and the run, forever.
+ */
+const RESULTS_COPY_TIMEOUT_MS = 5 * 60_000;
+
 /** The channel to a container: the Docker CLI on its context. */
 export function containerChannel(
   context: string | undefined,
-  name: string
+  name: string,
+  { copyTimeoutMs = RESULTS_COPY_TIMEOUT_MS }: { copyTimeoutMs?: number } = {}
 ): WorkerChannel {
   const syncs = new Map<string, DirectorySync>();
   return {
@@ -756,7 +765,10 @@ export function containerChannel(
       const kill = () => {
         child.kill('SIGKILL');
         // Killing `docker exec` leaves its process running in the container.
-        void docker(context, ['exec', name, 'pkill', '-f', 'mst collect']);
+        // Bounded, as the results copy is: the context may be the reason.
+        void docker(context, ['exec', name, 'pkill', '-f', 'mst collect'], {
+          signal: AbortSignal.timeout(RUNTIME_CLEANUP_TIMEOUT_MS),
+        });
       };
       if (signal.aborted) kill();
       else signal.addEventListener('abort', kill, { once: true });
@@ -814,7 +826,18 @@ export function containerChannel(
       let sync = syncs.get(key);
       if (!sync) syncs.set(key, (sync = { ready: false, queue: undefined }));
       // One copy of a directory at a time: two would race for its marker.
-      const run = () => syncDirectory(context, name, remoteDir, localDir, sync);
+      // A copy that doesn't finish is like one that fails: it rejects, and
+      // the trials that didn't come back are missing, for --resume. Its
+      // deadline starts when it runs, not while it waits for the copy before.
+      const run = () =>
+        syncDirectory(
+          context,
+          name,
+          remoteDir,
+          localDir,
+          sync,
+          AbortSignal.timeout(copyTimeoutMs)
+        );
       await (sync.queue = (sync.queue ?? Promise.resolve()).then(run, run));
     },
   };
@@ -851,20 +874,25 @@ async function syncDirectory(
   name: string,
   remoteDir: string,
   localDir: string,
-  sync: DirectorySync
+  sync: DirectorySync,
+  signal: AbortSignal
 ): Promise<void> {
   const state = `/tmp/mst-get-${createHash('sha256').update(`${remoteDir}\0${localDir}`).digest('hex').slice(0, 16)}`;
   const stage = `${state}/stage`;
   const marker = (which: 'a' | 'b') => `${state}/${which}`;
   const inContainer = (args: readonly string[], workDir?: string) =>
-    docker(context, [
-      'exec',
-      '-u',
-      'root',
-      ...(workDir ? ['-w', workDir] : []),
-      name,
-      ...args,
-    ]);
+    docker(
+      context,
+      [
+        'exec',
+        '-u',
+        'root',
+        ...(workDir ? ['-w', workDir] : []),
+        name,
+        ...args,
+      ],
+      { signal }
+    );
   const next = sync.done === 'a' ? 'b' : 'a';
   if (!sync.ready)
     sync.ready = (await inContainer(['mkdir', '-p', stage])).code === 0;
@@ -879,7 +907,13 @@ async function syncDirectory(
   // Why the copy failed, when it did.
   let failed: DockerResult | undefined;
   const copyOut = async (from: string) => {
-    const result = await docker(context, ['cp', `${name}:${from}/.`, localDir]);
+    const result = await docker(
+      context,
+      ['cp', `${name}:${from}/.`, localDir],
+      {
+        signal,
+      }
+    );
     if (result.code !== 0) failed = result;
     return result.code === 0;
   };
