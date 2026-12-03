@@ -791,6 +791,47 @@ describe('bounded native binding wait and failure classification', () => {
     }
   });
 
+  it('uses the configured stallTimeout as the silence limit', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'chatgpt-stall-option-'));
+    try {
+      const state = turnState(home, true, 900_000);
+      state.config = {
+        ...state.config,
+        options: { ...state.config.options, stallTimeout: 300_000 },
+      };
+      const sessions = join(home, '.codex', 'sessions');
+      await mkdir(sessions, { recursive: true });
+      const path = join(sessions, 'rollout-stall-option.jsonl');
+      await writeFile(path, '{"type":"session_meta"}\n');
+      screenshots.saveStallScreenshot.mockResolvedValue({
+        path: join(home, 'evidence', 'case-stall-x', 'stall-screenshot.png'),
+      });
+      vi.mocked(findChatgptTranscript).mockResolvedValue({
+        path,
+        transcript: {
+          sessionId: 'session',
+          turnId: 'turn',
+          complete: false,
+          toolCalls: [],
+          conversationHistory: [],
+          telemetry: { partial: true },
+          limitations: [],
+        },
+      });
+      const result = await captureChatgptTurn(state);
+      expect(result).toMatchObject({
+        success: false,
+        error:
+          'ChatGPT turn stalled: its transcript was silent for 300s (limit 300s).',
+      });
+      // Not at the default 120s: a long silent item may still be generating.
+      expect(clock.now - 1000).toBeGreaterThanOrEqual(300_000);
+      expect(clock.now - 1000).toBeLessThan(305_000);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('keeps waiting while the transcript keeps growing', async () => {
     const home = await mkdtemp(join(tmpdir(), 'chatgpt-progress-'));
     try {

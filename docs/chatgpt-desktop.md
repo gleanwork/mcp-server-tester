@@ -608,7 +608,12 @@ usage duration is the native elapsed time so far. A bound turn that runs out of
 the case's `timeout` is a trial that failed, and it counts in the pass rate
 ([ADR 0010](./adr/0010-a-trial-ending-is-decided-where-it-ends.md)). A turn whose
 transcript stalls, or one that never binds to a native session, is a retryable
-infrastructure failure.
+infrastructure failure. A bound turn stalls when its native transcript stays
+silent for `clientOptions.stallTimeout` milliseconds (default 120000, from 30000
+to 3600000). The transcript records an item only when it completes, so a model
+spending minutes on one item, such as a long final answer, writes nothing
+meanwhile; raise `stallTimeout` for such evals. The case's `timeout` still
+bounds the turn.
 
 Each case is self-contained. After a case fails for a native, controller, or
 evidence reason, MST records that failure, then stops and restarts the owned app
