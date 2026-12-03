@@ -12,7 +12,9 @@
  *   diagnosis (what the desktop showed, its logs) as its artifacts, taken
  *   before the reset changes it;
  * - after {@link MAX_CONSECUTIVE_FAILURES} failed cases in a row, the rest are
- *   not submitted: the desktop is no longer doing what the run expects;
+ *   not submitted: the desktop is no longer doing what the run expects. A case
+ *   whose session reports it `completed` (its turn finished and was
+ *   attributed) ends the run of failures, even if its measurement failed;
  * - one native session per case (duplicate attribution fails the case);
  * - every error the batch surfaces is redacted against the batch's secrets;
  * - each case that ran is reported as it finishes, so the eval saves it even
@@ -690,7 +692,12 @@ async function runSessionBatch(
       await reportResult?.(index, redactedClientRun(result, secrets));
       if (outcome.continuation === 'stop')
         blocked = `Not submitted because the ${name} session stopped after an earlier case.`;
-      consecutiveFailures = result.error ? consecutiveFailures + 1 : 0;
+      // A completed, attributed turn shows the desktop works, even when the
+      // trial's measurement failed (the model made no required MCP call).
+      consecutiveFailures =
+        result.error && outcome.completed !== true
+          ? consecutiveFailures + 1
+          : 0;
       if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES)
         blocked = `Not submitted because the last ${MAX_CONSECUTIVE_FAILURES} ${name} cases failed in a row (latest: ${redactClientSecrets(result.error ?? '', secrets)}). Check the desktop before running again.`;
     }

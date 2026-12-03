@@ -460,6 +460,67 @@ describe('runDesktopBatch', () => {
     );
   });
 
+  it('does not count a completed case whose measurement failed toward the stop', async () => {
+    const client = fakeClient({
+      async runCase(_session, _request, index) {
+        client.events.push(`case ${index + 1}`);
+        // Cases 1-5 complete but miss a required MCP call; 6-8 break the app.
+        return index < 5
+          ? {
+              result: {
+                finalText: 'answer',
+                events: [],
+                error: 'completed without calling a required MCP tool',
+              },
+              continuation: 'continue',
+              completed: true,
+            }
+          : {
+              result: { finalText: '', events: [], error: 'no session' },
+              continuation: 'reset',
+            };
+      },
+    });
+    const results = await runDesktopBatch(client, requests(10));
+    expect(client.events.filter((event) => event.startsWith('case'))).toEqual([
+      'case 1',
+      'case 2',
+      'case 3',
+      'case 4',
+      'case 5',
+      'case 6',
+      'case 7',
+      'case 8',
+    ]);
+    expect(results.slice(0, 5).map((result) => result.error)).toEqual(
+      Array(5).fill('completed without calling a required MCP tool')
+    );
+    for (const result of results.slice(8))
+      expect(result.error).toMatch(
+        /^Not submitted because the last 3 Fake cases failed in a row \(latest: no session\)/
+      );
+  });
+
+  it('counts a failed case toward the stop unless its session says it completed', async () => {
+    for (const completed of [undefined, false]) {
+      const client = fakeClient({
+        async runCase(_session, _request, index) {
+          client.events.push(`case ${index + 1}`);
+          return {
+            result: { finalText: '', events: [], error: 'failed' },
+            continuation: 'continue',
+            ...(completed === undefined ? {} : { completed }),
+          };
+        },
+      });
+      const results = await runDesktopBatch(client, requests(4));
+      expect(client.events.filter((event) => event.startsWith('case'))).toEqual(
+        ['case 1', 'case 2', 'case 3']
+      );
+      expect(results[3]!.error).toMatch(/^Not submitted because the last 3/);
+    }
+  });
+
   it('stops submitting after three failed cases in a row', async () => {
     const client = fakeClient({
       async runCase(_session, request, index) {

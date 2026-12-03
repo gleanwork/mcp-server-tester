@@ -617,7 +617,9 @@ case (`batchLifecycle.recoveryCount`). The failed case is never retried or resen
 The next case still requires its own exact prompt and fresh native session, so a
 late answer from the failed case cannot be attributed to it. If the restart fails,
 the remaining cases are not submitted. A completed, reliably attributed turn can
-fail the configured-MCP measurement without a restart. Built-in tool calls remain distinct from
+fail the configured-MCP measurement without a restart. Such a case also does
+not count toward the batch's stop after three failed cases in a row: the desktop
+did what the run expected, and only the model's tool choice failed. Built-in tool calls remain distinct from
 MCP calls; unexpected or unattributed MCP servers fail measurement, and
 `requireMcpCalls` requires a call on the configured server selection.
 

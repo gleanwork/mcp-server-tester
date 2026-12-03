@@ -499,6 +499,8 @@ function desktopAdapter(
       return {
         result: caseResult,
         continuation: executionTrusted ? 'continue' : 'reset',
+        // A missed MCP measurement is the model's, not the desktop's.
+        completed: executionTrusted,
       };
     },
   };

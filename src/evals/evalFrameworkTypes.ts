@@ -428,6 +428,13 @@ export interface ClientSessionResult {
    * then recorded on it but does not discard it.
    */
   verified?: boolean;
+  /**
+   * The client finished the trial's turn and attributed it: the desktop did
+   * what the run expected. An error is then the trial's own measurement (a
+   * required MCP call the model never made, say), and does not count toward
+   * the batch's consecutive-failure stop.
+   */
+  completed?: boolean;
 }
 
 /** Servers that MST can check only after the client opens its app. */
