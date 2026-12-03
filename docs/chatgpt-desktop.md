@@ -576,8 +576,11 @@ do not match. In the supported plain-paragraph subset, either one or two origina
 LFs may be serialized as one LF. Line-final `&#x20;` preserves an actual space,
 and a line's first leading space or tab is stored as `&#x20;` or `&#x9;`;
 matching never trims that space or decodes arbitrary HTML entities. The new
-serialization allowances are refused in code, indented/list/quote containers,
-and raw HTML (including comments). Self-labelled-link decoding also refuses
+serialization allowances are refused in fenced or multi-line code,
+indented/list/quote containers, and unescaped raw HTML (including comments);
+`\<` is decoded like the other escapes. One-line inline code spans are kept
+verbatim: links and escapes outside them may differ, and the whitespace
+allowances stay off while code is present. Self-labelled-link decoding also refuses
 images, titles, and nested links, and any link syntax left after decoding
 (`](`, `][`, `![`, or a `[label]:` definition). Literal bracketed text, which
 the app stores unescaped (for example `[9:45 AM]` or `[note] (x)`), may sit

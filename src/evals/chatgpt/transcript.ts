@@ -1190,32 +1190,69 @@ export function promptMatchKind(
   // removing only verified native serialization, the text must equal the prompt.
   if (!hasStrayBackslash(body) && unescapeMarkdown(body) === prompt)
     return 'native_markdown_escaped';
-  // New serialization allowances apply only to plain-text contexts. Link syntax
-  // and entities inside code or raw HTML are literal content, not equivalents.
-  // Refuse block containers too: their code fences need not begin a physical line.
-  if (
-    body.includes('`') ||
-    /^(?:[ \t]+|>|[-+*](?: |$)|\d+[.)](?: |$)|~{3,})/m.test(body) ||
-    /<[!/?A-Za-z]/.test(body)
-  )
-    return undefined;
+  // New serialization allowances apply only to plain text. Link syntax and
+  // entities inside code or raw HTML are literal content, not equivalents:
+  // one-line inline code spans are kept verbatim, and fences, multi-line or
+  // unmatched backticks, block containers, and unescaped HTML are refused.
   // Linux preserves a line-final space, and a line's first leading space or
   // tab, as these exact entities. Decode only those observed positions and
-  // spellings; never trim spaces or decode arbitrary HTML.
+  // spellings; never trim spaces or decode arbitrary HTML. A one-line code
+  // span never starts or ends a line inside itself, so this cannot reach one.
+  if (/^(?:[ \t]+|>|[-+*](?: |$)|\d+[.)](?: |$)|~{3,})/m.test(body))
+    return undefined;
   const spaced = body
     .replace(/&#x20;(?=\n|$)/g, ' ')
     .replace(/(^|\n)&#x(20|9);/g, (_entity, start: string, code: string) =>
       code === '20' ? `${start} ` : `${start}\t`
     );
+  const split = inlineCodeSplit(spaced);
+  // With code present, whitespace allowances stay off: only verified links
+  // and escapes outside the code may differ.
+  const hasCode = split !== undefined && split.codes.length > 0;
+  if (
+    !split ||
+    (hasCode && spaced !== body) ||
+    split.texts.some((text) =>
+      /<[!/?A-Za-z]/.test(text.replace(MARKDOWN_ESCAPE, ''))
+    )
+  )
+    return undefined;
   if (!hasStrayBackslash(spaced) && unescapeMarkdown(spaced) === prompt)
     return 'native_markdown_escaped';
+  const texts = split.texts.map(nativePlainText);
+  if (texts.some((text) => text === undefined)) return undefined;
+  const nativeText = texts
+    .map((text, index) => text! + (split.codes[index] ?? ''))
+    .join('');
+  if (nativeText === prompt) return 'native_markdown_escaped';
+  if (hasCode) return undefined;
+  // The Linux editor serializes observed plain paragraph boundaries as one LF,
+  // even when the unchanged deep-link prompt separated them with two LFs.
+  const paragraphs = plainPromptParagraphs(prompt);
+  if (paragraphs && nativeText === paragraphs.join('\n'))
+    return 'native_markdown_escaped';
+  // Opt-in (`promptWhitespace: lineEdges`): the editor parsed the prompt as
+  // Markdown and dropped line-edge spaces and blank lines, nothing else.
+  if (options.promptWhitespace !== 'lineEdges') return undefined;
+  // The prompt is never blank (checked above), so neither is its key.
+  return lineEdgeText(nativeText) === lineEdgeText(prompt)
+    ? 'native_whitespace_normalized'
+    : undefined;
+}
+/** Escaped ASCII punctuation the Linux app is observed to write. */
+const MARKDOWN_ESCAPE = /\\[\\`*_{}[\]()#+.!:<>-]/g;
+/**
+ * Plain text (outside code) with verified native autolinks unwrapped and
+ * escapes removed; undefined when anything else remains.
+ */
+function nativePlainText(text: string): string | undefined {
   // Match link syntax before unescaping: escaped brackets are literal text,
   // not native autolinks. Do not unwrap images or titles; a nested link
   // leaves link syntax behind and is refused below. Email addresses are
   // autolinked as `[a@b.c](mailto:a@b.c)`.
   // Linux also stores `&` as `\&` in the destination only. Decode it there,
   // after the destination has been tokenized, never in labels or plain text.
-  const unlinked = spaced
+  const unlinked = text
     .replace(
       /(?<![\\!])\[(https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\]\((https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>&-]|[^\s\\[\]()<>])+)\)/g,
       (link: string, label: string, destination: string) => {
@@ -1241,35 +1278,48 @@ export function promptMatchKind(
   // CommonMark allows no whitespace after `]`, so `[note] (x)` is text.
   if (
     hasStrayBackslash(unlinked) ||
-    (unlinked !== spaced &&
+    (unlinked !== text &&
       /\][([]|!\[|^ {0,3}\[[^\]]*\]:/m.test(
-        unlinked.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '')
+        unlinked.replace(MARKDOWN_ESCAPE, '')
       ))
   )
     return undefined;
-  const nativeText = unescapeMarkdown(unlinked);
-  if (nativeText === prompt) return 'native_markdown_escaped';
-  // The Linux editor serializes observed plain paragraph boundaries as one LF,
-  // even when the unchanged deep-link prompt separated them with two LFs.
-  const paragraphs = plainPromptParagraphs(prompt);
-  if (paragraphs && nativeText === paragraphs.join('\n'))
-    return 'native_markdown_escaped';
-  // Opt-in (`promptWhitespace: lineEdges`): the editor parsed the prompt as
-  // Markdown and dropped line-edge spaces and blank lines, nothing else.
-  if (options.promptWhitespace !== 'lineEdges') return undefined;
-  // The prompt is never blank (checked above), so neither is its key.
-  return lineEdgeText(nativeText) === lineEdgeText(prompt)
-    ? 'native_whitespace_normalized'
-    : undefined;
+  return unescapeMarkdown(unlinked);
+}
+/**
+ * Split text around one-line inline code spans: a backtick run closed by the
+ * next run of the same length on the same line. `codes[i]` follows
+ * `texts[i]`. Undefined when a fence, a multi-line span, an unmatched
+ * backtick, or an escaped backslash before a backtick leaves the code
+ * boundaries unclear.
+ */
+function inlineCodeSplit(
+  text: string
+): { texts: string[]; codes: string[] } | undefined {
+  if (/^ {0,3}`{3,}/m.test(text) || text.includes('\\\\`')) return undefined;
+  const texts: string[] = [];
+  const codes: string[] = [];
+  let last = 0;
+  for (const match of text.matchAll(
+    /(?<![\\`])(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g
+  )) {
+    texts.push(text.slice(last, match.index));
+    codes.push(match[0]);
+    last = match.index + match[0].length;
+  }
+  texts.push(text.slice(last));
+  return texts.some((part) => part.replace(/\\`/g, '').includes('`'))
+    ? undefined
+    : { texts, codes };
 }
 function unescapeMarkdown(text: string): string {
-  return text.replace(/\\([\\`*_{}[\]()#+.!:>-])/g, '$1');
+  return text.replace(/\\([\\`*_{}[\]()#+.!:<>-])/g, '$1');
 }
 function hasStrayBackslash(text: string): boolean {
-  return text.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '').includes('\\');
+  return text.replace(MARKDOWN_ESCAPE, '').includes('\\');
 }
 function unescapeLinkDestination(text: string): string {
-  return text.replace(/\\([\\`*_{}[\]()#+.!:>&-])/g, '$1');
+  return text.replace(/\\([\\`*_{}[\]()#+.!:<>&-])/g, '$1');
 }
 function object(value: unknown): ObjectValue | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
