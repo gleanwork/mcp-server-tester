@@ -236,6 +236,7 @@ class ModelDesktop extends FakeDesktop {
   keepDraftOnSelection = true;
   cloudResetsModel = false;
   clipModels = false;
+  missedScrolls = 0;
   requiresEffort = false;
   hoverOpensEffort = false;
   pendingModel: string | undefined;
@@ -318,6 +319,10 @@ class ModelDesktop extends FakeDesktop {
     direction: 'up' | 'down'
   ) {
     await super.scrollObservedControl(nodes, control, direction);
+    if (this.missedScrolls > 0) {
+      this.missedScrolls--;
+      return;
+    }
     const options = this.nodes.filter(
       (item) => item.role === 'radio menu item'
     );
@@ -900,6 +905,29 @@ describe('submit', () => {
     expect(receipt.status).toBe('submitted');
     expect(desktop.actions).toContainEqual(['scroll', 'GPT-6.2 Sol', 'down']);
     expect(desktop.names().at(-2)).toBe('GPT-6.1 Sol');
+  });
+
+  it('retries a lost model-picker wheel tick using a fresh snapshot', async () => {
+    const desktop = new ModelDesktop();
+    desktop.clipModels = true;
+    desktop.missedScrolls = 1;
+    const receipt = await driverFor(desktop).submit(
+      'Find docs', 'chatgpt-work', undefined, 'gpt-6.1-sol'
+    );
+    expect(receipt.status).toBe('submitted');
+    expect(desktop.actions.filter(([action]) => action === 'scroll')).toHaveLength(2);
+    expect(desktop.names().at(-2)).toBe('GPT-6.1 Sol');
+  });
+
+  it('does not send when model-picker wheel ticks never move the menu', async () => {
+    const desktop = new ModelDesktop();
+    desktop.clipModels = true;
+    desktop.missedScrolls = 3;
+    expect(await failure(driverFor(desktop).submit(
+      'Find docs', 'chatgpt-work', undefined, 'gpt-6.1-sol'
+    ))).toBe('model_unavailable');
+    expect(desktop.actions.filter(([action]) => action === 'scroll')).toHaveLength(3);
+    expect(desktop.names()).not.toContain('Send');
   });
 
   it('selects Medium when the model opens a reasoning effort submenu', async () => {

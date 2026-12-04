@@ -576,6 +576,7 @@ export class ChatgptDriver<N extends ChatgptNode = ChatgptNode> {
     if (this.modelCheckedInPicker(picker, requested))
       return this.closeModelPicker(picker, prompt);
     let scrolled = false;
+    let stalledScrolls = 0;
     for (let scrolls = 0; scrolls < 12; scrolls++) {
       const options = picker.filter(
         (node) =>
@@ -618,10 +619,24 @@ export class ChatgptDriver<N extends ChatgptNode = ChatgptNode> {
           );
         }, 10);
       } catch (error) {
-        if (codeOf(error) === 'state_transition_unobserved')
-          throw new DriverFailure('model_unavailable');
-        throw error;
+        if (codeOf(error) !== 'state_transition_unobserved') throw error;
+        // A wheel tick can be lost while the native picker animates. Refresh
+        // its observed state before attempting another tick; never infer that
+        // the requested model was selected from a mouse action alone.
+        picker = await this.snapshot();
+        const refreshed = picker.filter((node) =>
+          available(node) && node.role === 'radio menu item' &&
+          MODEL_BUTTON.test(node.name)
+        );
+        if (refreshed.some((node) => node.name === requested) ||
+            refreshed.map((node) => node.name).join('|') !== before) {
+          stalledScrolls = 0;
+          continue;
+        }
+        if (++stalledScrolls >= 3) throw new DriverFailure('model_unavailable');
+        continue;
       }
+      stalledScrolls = 0;
     }
     if (scrolled) {
       // The picker animates after a wheel event. Refresh the target before its
