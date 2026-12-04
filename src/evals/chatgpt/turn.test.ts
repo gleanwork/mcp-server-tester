@@ -409,6 +409,42 @@ describe('one trial, in order', () => {
     });
   });
 
+  it('binds a rendered Markdown list only with the Linux renderedText option', async () => {
+    const id = '6b009631-d634-8326-9bb2-b5bd4122d71c';
+    const prompt = '- Check status\n- Explain impact';
+    const stored = '• Check status\n• Explain impact';
+    const state = turnState('/home/synthetic', true);
+    state.trial.input = prompt;
+    state.trial.submittedInput = prompt;
+    state.config.options = { ...state.config.options, promptWhitespace: 'renderedText' };
+    state.config.firstParty = {
+      serverName: 'glean_default', expectedEmail: 'eval@example.com',
+      expectedAccountId: 'account-12345678',
+      expectedOrganizationId: 'org-example123456',
+      workLocation: 'cloud',
+      source: { kind: 'cdp', endpoint: 'http://127.0.0.1:9223' },
+      acknowledgeToolPolicyIsNotASandbox: true,
+    };
+    state.cloudBaseline = new Set();
+    vi.mocked(listCloudConversations).mockResolvedValue([
+      { id, origin: 'tpp', createdAt: '1970-01-01T00:00:01.000Z' },
+    ]);
+    vi.mocked(readCloudConversation).mockResolvedValue({
+      id, turnId: 'turn-123', prompt: stored,
+      createdAt: '1970-01-01T00:00:01.000Z',
+      response: 'Status checked.', complete: true,
+      toolCalls: [], limitations: [],
+    });
+    const result = await captureChatgptTurn(state);
+    expect(result).toMatchObject({
+      success: true,
+      clientMetadata: { correlation: {
+        nativePromptMatch: 'native_markdown_rendered',
+        nativePromptSha256: createHash('sha256').update(stored).digest('hex'),
+      } },
+    });
+  });
+
   it('reads unrelated Cloud tasks once and polls only the bound conversation', async () => {
     const other = '6b009631-d634-8326-9bb2-b5bd4122d71c';
     const match = '6b009631-d634-8326-9bb2-b5bd4122d72d';
