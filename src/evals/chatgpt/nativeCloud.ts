@@ -9,6 +9,13 @@ export interface NativeCloudSource {
   authFile: string;
 }
 
+/** The account's Cloud conversation reads are throttled at this egress. */
+export class CloudRateLimitError extends Error {
+  constructor() {
+    super('ChatGPT Cloud conversation API returned HTTP 429.');
+  }
+}
+
 const MAX_AUTH_BYTES = 32 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
@@ -155,6 +162,7 @@ export async function evaluateNativeCloud(
       'chatgpt-account-id': expected.accountId },
     redirect: 'error', signal: AbortSignal.timeout(8000),
   });
+  if (response.status === 429) throw new CloudRateLimitError();
   if (!response.ok ||
       Number(response.headers.get('content-length') ?? 0) > MAX_RESPONSE_BYTES)
     throw new Error('Cloud response unavailable');

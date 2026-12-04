@@ -2,7 +2,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { evaluateNativeCloud } from './nativeCloud.js';
+import { CloudRateLimitError, evaluateNativeCloud } from './nativeCloud.js';
 
 const expected = {
   accountId: 'account-12345678',
@@ -70,5 +70,11 @@ describe('native Cloud transport', () => {
     vi.stubGlobal('fetch', fetcher);
     await expect(evaluateNativeCloud(native, expected)).rejects.toThrow('Invalid account source');
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('reports a rate-limited conversation read without exposing credentials', async () => {
+    const native = await source();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 429 })));
+    await expect(evaluateNativeCloud(native, expected)).rejects.toBeInstanceOf(CloudRateLimitError);
   });
 });

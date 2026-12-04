@@ -26,6 +26,7 @@ import {
   listCloudConversations,
   readCloudConversation,
 } from './cloudConversation.js';
+import { CloudRateLimitError } from './nativeCloud.js';
 import type * as DriverModule from './driver.js';
 import { runLinuxChatgptDesktop } from './linuxDesktop.js';
 import type * as LinuxModule from './linuxDesktop.js';
@@ -342,6 +343,64 @@ describe('one trial, in order', () => {
     expect(result.success).toBe(true);
     expect(submitChatgptQuery).toHaveBeenCalledTimes(1);
     expect(listCloudConversations).toHaveBeenCalledTimes(3);
+  });
+
+  it('paces native Cloud reads and recovers from a rate limit without resubmitting', async () => {
+    const id = '6b009631-d634-8326-9bb2-b5bd4122d71c';
+    const state = turnState('/home/synthetic', true);
+    state.config.firstParty = {
+      serverName: 'glean_default', expectedEmail: 'eval@example.com',
+      expectedAccountId: 'account-12345678',
+      expectedOrganizationId: 'org-example123456',
+      workLocation: 'cloud',
+      source: { kind: 'cdp', endpoint: 'http://127.0.0.1:9223' },
+      acknowledgeToolPolicyIsNotASandbox: true,
+    };
+    state.cloudBaseline = new Set();
+    vi.mocked(listCloudConversations)
+      .mockRejectedValueOnce(new CloudRateLimitError())
+      .mockResolvedValueOnce([{ id, origin: 'tpp', createdAt: '1970-01-01T00:00:01.000Z' }]);
+    vi.mocked(readCloudConversation).mockResolvedValue({
+      id, turnId: 'turn-123', prompt: 'private prompt',
+      createdAt: '1970-01-01T00:00:01.000Z',
+      response: 'Found it.', complete: true, toolCalls: [], limitations: [],
+    });
+    const result = await captureChatgptTurn(state);
+    expect(result.success).toBe(true);
+    expect(clock.now).toBe(31_000);
+    expect(listCloudConversations).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads unrelated Cloud tasks once and polls only the bound conversation', async () => {
+    const other = '6b009631-d634-8326-9bb2-b5bd4122d71c';
+    const match = '6b009631-d634-8326-9bb2-b5bd4122d72d';
+    const summary = (id: string) => ({ id, origin: 'tpp', createdAt: '1970-01-01T00:00:01.000Z' });
+    const state = turnState('/home/synthetic', false);
+    state.config.firstParty = {
+      serverName: 'glean_default', expectedEmail: 'eval@example.com',
+      expectedAccountId: 'account-12345678',
+      expectedOrganizationId: 'org-example123456',
+      workLocation: 'cloud',
+      source: { kind: 'cdp', endpoint: 'http://127.0.0.1:9223' },
+      acknowledgeToolPolicyIsNotASandbox: true,
+    };
+    state.cloudBaseline = new Set();
+    vi.mocked(listCloudConversations)
+      .mockResolvedValueOnce([summary(other)])
+      .mockResolvedValueOnce([summary(other), summary(match)]);
+    let matchedReads = 0;
+    vi.mocked(readCloudConversation).mockImplementation(async (_source, _identity, id) => ({
+      id, turnId: 'turn-123', prompt: id === match ? 'private prompt' : 'different prompt',
+      createdAt: '1970-01-01T00:00:01.000Z',
+      response: id === match ? 'Found it.' : '',
+      complete: id === match && ++matchedReads === 2,
+      toolCalls: [], limitations: [],
+    }));
+    const result = await captureChatgptTurn(state);
+    expect(result.success).toBe(true);
+    expect(listCloudConversations).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(readCloudConversation).mock.calls.map(call => call[2]))
+      .toEqual([other, match, match]);
   });
 
   it('checks settings, uses the session, snapshots, submits once and captures', async () => {

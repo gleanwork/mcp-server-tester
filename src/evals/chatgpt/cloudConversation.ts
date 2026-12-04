@@ -5,7 +5,7 @@ import {
   type ChatgptWebIdentitySource,
 } from '../chatgptSetup/webIdentity.js';
 import type { LLMToolCall } from '../mstClient/types.js';
-import { evaluateNativeCloud, type NativeCloudSource } from './nativeCloud.js';
+import { CloudRateLimitError, evaluateNativeCloud, type NativeCloudSource } from './nativeCloud.js';
 
 const CLOUD_ERROR =
   'ChatGPT Cloud conversation could not be read from the pinned account.';
@@ -143,7 +143,8 @@ export async function listCloudConversations(
     value = source.kind === 'native'
       ? await evaluateNativeCloud(source, expected)
       : await evaluateChatgptWeb(source, expression(expected));
-  } catch {
+  } catch (error) {
+    if (error instanceof CloudRateLimitError) throw error;
     throw new Error(CLOUD_ERROR);
   }
   if (!record(value) || !Array.isArray(value.items))
@@ -171,7 +172,8 @@ export async function readCloudConversation(
     value = source.kind === 'native'
       ? await evaluateNativeCloud(source, expected, id)
       : await evaluateChatgptWeb(source, expression(expected, id));
-  } catch {
+  } catch (error) {
+    if (error instanceof CloudRateLimitError) throw error;
     throw new Error(CLOUD_ERROR);
   }
   if (

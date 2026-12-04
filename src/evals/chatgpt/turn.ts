@@ -32,6 +32,7 @@ import {
   type CloudConversation,
   type CloudConversationSource,
 } from './cloudConversation.js';
+import { CloudRateLimitError } from './nativeCloud.js';
 import {
   ComputerUseDriverError,
   chatgptDesktopEnvironment,
@@ -61,6 +62,8 @@ import type { UsageMetrics } from '../../types/index.js';
 import type { ModelCall } from '../evalFrameworkTypes.js';
 
 const POLL_INTERVAL_MS = 750;
+// Linux VMs may share a Cloud NAT IP. Pace read-only Cloud evidence requests.
+const NATIVE_CLOUD_POLL_INTERVAL_MS = 10_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const PROMPT_MARKER_TEMPLATE =
   'Transcript marker for MCP Server Tester; do not mention this marker in your response: [eval-run-marker:{{marker}}]';
@@ -755,6 +758,9 @@ export async function captureChatgptTurn(
 /** Bind a fresh Cloud task in the pinned account. The browser never sends a prompt. */
 async function captureCloudTurn(state: ChatgptTurnState): Promise<ChatgptTurn> {
   const { config, trial } = state;
+  const nativeCloud = isLinuxChatgpt(config);
+  const pollIntervalMs = nativeCloud ? NATIVE_CLOUD_POLL_INTERVAL_MS : POLL_INTERVAL_MS;
+  const listReadFailureMs = nativeCloud ? 90_000 : 15_000;
   const firstParty = workFirstParty(config);
   const baseline = state.cloudBaseline;
   if (!baseline || !state.promptSubmitted)
@@ -770,70 +776,94 @@ async function captureCloudTurn(state: ChatgptTurnState): Promise<ChatgptTurn> {
   let boundId: string | undefined;
   let latest: CloudConversation | undefined;
   let unreadableFreshConversation = false;
-  let listReadFailureSince: number | undefined;
+  let cloudReadFailureSince: number | undefined;
+  let rateLimited = false;
+  const ignoredIds = new Set<string>();
+  const source = cloudSource(config);
+  const identity = webIdentity(firstParty);
   while (Date.now() < deadline && (boundId || Date.now() < bindingDeadline)) {
+    let retryMs = pollIntervalMs;
     try {
-        const items = await listCloudConversations(
-        cloudSource(config), webIdentity(firstParty)
-      );
-      listReadFailureSince = undefined;
-      const candidates: CloudConversation[] = [];
-      for (const item of items) {
-        if (baseline.has(item.id) || item.origin !== 'tpp') continue;
-        const created = Date.parse(item.createdAt);
-        if (!Number.isFinite(created) || created < trial.startedAtMs - 5000)
-          continue;
-        let conversation: CloudConversation;
-        try {
-          conversation = await readCloudConversation(
-            cloudSource(config), webIdentity(firstParty), item.id
-          );
-        } catch {
-          // The list can publish a task before its detail is readable.
-          // Keep polling without sending the prompt again.
-          unreadableFreshConversation = true;
-          continue;
-        }
-        if (conversation.prompt === trial.submittedInput)
-          candidates.push(conversation);
-      }
-      if (candidates.length > 1 ||
-          (boundId && candidates.some(c => c.id !== boundId)))
-        return failureResult(state, {
-          failureKind: 'ambiguous_matching_sessions',
-          error: 'Multiple fresh Cloud conversations match the submitted query.',
-          limitations: [],
-        });
-      if (candidates.length === 1) {
-        const conversation = candidates[0]!;
-        boundId ??= conversation.id;
+      if (boundId) {
+        // The unique conversation was already bound. Re-listing and re-reading
+        // unrelated tasks only burns the account's Cloud API read allowance.
+        const conversation = await readCloudConversation(source, identity, boundId);
+        cloudReadFailureSince = undefined;
         latest = conversation;
         if (conversation.complete) return completedCloudTurn(state, conversation);
+      } else {
+        const items = await listCloudConversations(source, identity);
+        cloudReadFailureSince = undefined;
+        const candidates: CloudConversation[] = [];
+        for (const item of items) {
+          if (baseline.has(item.id) || ignoredIds.has(item.id) || item.origin !== 'tpp') continue;
+          const created = Date.parse(item.createdAt);
+          if (!Number.isFinite(created) || created < trial.startedAtMs - 5000)
+            continue;
+          let conversation: CloudConversation;
+          try {
+            conversation = await readCloudConversation(source, identity, item.id);
+          } catch (error) {
+            if (error instanceof CloudRateLimitError) {
+              rateLimited = true;
+              retryMs = Math.max(retryMs, 30_000);
+            }
+            // The list can publish a task before its detail is readable.
+            // Keep polling without sending the prompt again.
+            unreadableFreshConversation = true;
+            continue;
+          }
+          if (conversation.prompt === trial.submittedInput)
+            candidates.push(conversation);
+          else ignoredIds.add(item.id);
+        }
+        if (candidates.length > 1)
+          return failureResult(state, {
+            failureKind: 'ambiguous_matching_sessions',
+            error: 'Multiple fresh Cloud conversations match the submitted query.',
+            limitations: [],
+          });
+        if (candidates.length === 1) {
+          const conversation = candidates[0]!;
+          boundId = conversation.id;
+          latest = conversation;
+          if (conversation.complete) return completedCloudTurn(state, conversation);
+        }
       }
-    } catch {
-      listReadFailureSince ??= Date.now();
-      if (Date.now() - listReadFailureSince >= 15_000)
+    } catch (error) {
+      if (error instanceof CloudRateLimitError) {
+        rateLimited = true;
+        retryMs = Math.max(retryMs, 30_000);
+      }
+      cloudReadFailureSince ??= Date.now();
+      if (Date.now() - cloudReadFailureSince >= listReadFailureMs)
         return failureResult(state, {
           failureKind: 'parse_failure',
-          error: 'The pinned browser Cloud conversation list remained unreadable for 15 seconds.',
+          error: rateLimited
+            ? 'ChatGPT Cloud conversation API remained rate-limited (HTTP 429).'
+            : `The pinned browser Cloud conversation ${boundId ? 'detail' : 'list'} remained unreadable for ${listReadFailureMs / 1000} seconds.`,
           limitations: ['No Cloud task evidence could be verified.'],
         });
     }
     await delay(Math.min(
-      POLL_INTERVAL_MS,
+      retryMs,
       Math.max(1, (boundId ? deadline : bindingDeadline) - Date.now())
     ));
   }
   return failureResult(state, {
-    failureKind: latest ? 'timeout'
-      : unreadableFreshConversation || listReadFailureSince !== undefined
+    failureKind: latest && cloudReadFailureSince === undefined ? 'timeout'
+      : unreadableFreshConversation || cloudReadFailureSince !== undefined
         ? 'parse_failure' : 'no_matching_session',
-    error: latest
+    error: latest && cloudReadFailureSince === undefined
       ? 'Timed out waiting for the bound ChatGPT Cloud task to finish.'
       : unreadableFreshConversation
-        ? 'A fresh ChatGPT Cloud conversation could not be verified before the run deadline.'
-        : listReadFailureSince !== undefined
-          ? 'The pinned browser Cloud conversation list was unreadable at the binding deadline.'
+        ? rateLimited
+          ? 'ChatGPT Cloud conversation API was rate-limited (HTTP 429) before the run deadline.'
+          : 'A fresh ChatGPT Cloud conversation could not be verified before the run deadline.'
+        : cloudReadFailureSince !== undefined
+          ? rateLimited
+            ? 'ChatGPT Cloud conversation API was rate-limited (HTTP 429) at the binding deadline.'
+            : 'The pinned browser Cloud conversation list was unreadable at the binding deadline.'
         : 'No unique fresh ChatGPT Cloud conversation matched the submitted query within the run deadline.',
     limitations: latest?.limitations ?? [],
   });
