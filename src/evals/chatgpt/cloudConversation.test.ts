@@ -124,6 +124,48 @@ describe('ChatGPT Cloud conversation evidence', () => {
     expect(() => new Function(`return ${expression}`)).not.toThrow();
   });
 
+  it.each([
+    ['/connector_76869538009648d5b282a4bb21c3d157/link_6865ad8ba2a081919ad384ef116d3d2b/fetch_pr',
+      'connector_76869538009648d5b282a4bb21c3d157', 'GitHub',
+      'GitHub', 'fetch_pr'],
+    ['/connector_openai_plugin_management/implicit_link::connector_openai_plugin_management/request_connector_auth',
+      'connector_openai_plugin_management', 'Plugin Management',
+      'codex_apps', 'plugin_management.request_connector_auth'],
+  ])('keeps a native connector path visible to the caller audit: %s',
+    async (path, connectorId, appName, server, name) => {
+      vi.mocked(evaluateChatgptWeb).mockResolvedValue({
+        ...detail,
+        messages: [detail.messages[0], {
+          role: 'assistant', recipient: 'api_tool.call_tool',
+          connectorPath: path, tools: [],
+        }, {
+          role: 'tool', tools: [], invokedResource: {
+            resourceUri: path, connectorId, appName,
+          },
+        }, detail.messages[2]],
+      });
+      expect((await readCloudConversation(source, expected, id)).toolCalls)
+        .toMatchObject([{ source: 'mcp', server, name }]);
+    });
+
+  it('rejects a native connector path attributed to another connector', async () => {
+    const path = '/connector_openai_plugin_management/implicit_link::connector_openai_plugin_management/request_connector_auth';
+    vi.mocked(evaluateChatgptWeb).mockResolvedValue({
+      ...detail,
+      messages: [detail.messages[0], {
+        role: 'assistant', recipient: 'api_tool.call_tool',
+        connectorPath: path, tools: [],
+      }, {
+        role: 'tool', tools: [], invokedResource: {
+          resourceUri: path, connectorId: 'connector_other',
+          appName: 'Plugin Management',
+        },
+      }, detail.messages[2]],
+    });
+    await expect(readCloudConversation(source, expected, id))
+      .rejects.toThrow('pinned account');
+  });
+
   it('rejects an unpaired direct connector call', async () => {
     vi.mocked(evaluateChatgptWeb).mockResolvedValue({
       ...detail,

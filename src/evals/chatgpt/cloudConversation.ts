@@ -15,6 +15,25 @@ const BUILTIN_WORK_APPS = new Set([
   'plugin_management', 'sites', 'work_pets',
 ]);
 
+function directConnectorPath(path: string, connectorId: string): boolean {
+  const segments = path.split('/');
+  if (segments.length !== 4 || segments[0] !== '' ||
+      segments[1] !== connectorId ||
+      !/^[A-Za-z0-9_-]+$/.test(segments[3] ?? '')) return false;
+  if (/^asdk_app_[A-Za-z0-9_-]+$/.test(connectorId))
+    return /^link_[A-Za-z0-9_-]+$/.test(segments[2] ?? '');
+  if (!/^connector_[A-Za-z0-9_-]+$/.test(connectorId)) return false;
+  return /^link_[A-Za-z0-9_-]+$/.test(segments[2] ?? '') ||
+    (connectorId === 'connector_openai_plugin_management' &&
+      segments[2] === `implicit_link::${connectorId}`);
+}
+
+function directAppName(appName: string, connectorId: string): string | undefined {
+  if (connectorId === 'connector_openai_plugin_management' &&
+      appName === 'Plugin Management') return 'plugin_management';
+  return /^[A-Za-z0-9_-]+$/.test(appName) ? appName : undefined;
+}
+
 export type CloudConversationSource = ChatgptWebIdentitySource | NativeCloudSource;
 
 export interface CloudConversationSummary {
@@ -245,9 +264,7 @@ export async function readCloudConversation(
   for (const message of messages) {
     if (!record(message) || message.recipient !== 'api_tool.call_tool') continue;
     const path = message.connectorPath;
-    if (typeof path !== 'string' ||
-        !/^\/asdk_app_[A-Za-z0-9_-]+\/link_[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(path))
-      throw new Error(CLOUD_ERROR);
+    if (typeof path !== 'string') throw new Error(CLOUD_ERROR);
     const resultIndex = directResults.findIndex((result, index) =>
       !usedResults.has(index) && record(result) && result.resourceUri === path
     );
@@ -255,17 +272,18 @@ export async function readCloudConversation(
     usedResults.add(resultIndex);
     const result = directResults[resultIndex];
     if (!record(result) || typeof result.appName !== 'string' ||
-        !/^[A-Za-z0-9_-]+$/.test(result.appName) ||
         typeof result.connectorId !== 'string' ||
-        !path.startsWith(`/${result.connectorId}/`))
+        !directConnectorPath(path, result.connectorId))
       throw new Error(CLOUD_ERROR);
+    const appName = directAppName(result.appName, result.connectorId);
+    if (!appName) throw new Error(CLOUD_ERROR);
     const name = path.slice(path.lastIndexOf('/') + 1);
-    const builtIn = BUILTIN_WORK_APPS.has(result.appName);
+    const builtIn = BUILTIN_WORK_APPS.has(appName);
     directCalls.push({
       source: 'mcp',
-      server: builtIn ? 'codex_apps' : result.appName,
-      name: builtIn ? `${result.appName}.${name}` : name,
-      rawName: `${result.appName}.${name}`, arguments: {},
+      server: builtIn ? 'codex_apps' : appName,
+      name: builtIn ? `${appName}.${name}` : name,
+      rawName: `${appName}.${name}`, arguments: {},
       ...(typeof message.id === 'string' ? { id: message.id } : {}),
     });
   }
