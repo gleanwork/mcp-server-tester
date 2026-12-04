@@ -11,9 +11,11 @@ import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   findChatgptTranscript,
+  promptMatchKind,
   PendingChatgptRecordError,
   snapshotChatgptSessions,
   type ChatgptSessionSnapshot,
+  type ChatgptPromptMatch,
   type ChatgptTranscript,
   type ChatgptTranscriptBinding,
   type ChatgptTranscriptSelector,
@@ -776,6 +778,7 @@ async function captureCloudTurn(state: ChatgptTurnState): Promise<ChatgptTurn> {
     state.desktop, Date.now(), deadline, 120_000
   );
   let boundId: string | undefined;
+  let boundPromptMatch: ChatgptPromptMatch | undefined;
   let latest: CloudConversation | undefined;
   let unreadableFreshConversation = false;
   let cloudReadFailureSince: number | undefined;
@@ -792,11 +795,11 @@ async function captureCloudTurn(state: ChatgptTurnState): Promise<ChatgptTurn> {
         const conversation = await readCloudConversation(source, identity, boundId);
         cloudReadFailureSince = undefined;
         latest = conversation;
-        if (conversation.complete) return completedCloudTurn(state, conversation);
+        if (conversation.complete) return completedCloudTurn(state, conversation, boundPromptMatch!);
       } else {
         const items = await listCloudConversations(source, identity);
         cloudReadFailureSince = undefined;
-        const candidates: CloudConversation[] = [];
+        const candidates: { conversation: CloudConversation; promptMatch: ChatgptPromptMatch }[] = [];
         for (const item of items) {
           if (baseline.has(item.id) || ignoredIds.has(item.id) || item.origin !== 'tpp') continue;
           const created = Date.parse(item.createdAt);
@@ -815,8 +818,11 @@ async function captureCloudTurn(state: ChatgptTurnState): Promise<ChatgptTurn> {
             unreadableFreshConversation = true;
             continue;
           }
-          if (conversation.prompt === trial.submittedInput)
-            candidates.push(conversation);
+          const promptMatch = promptMatchKind(conversation.prompt, trial.submittedInput, {
+            nativeMarkdownEscapes: nativeCloud,
+            promptWhitespace: chatgptPromptWhitespace(config),
+          });
+          if (promptMatch) candidates.push({ conversation, promptMatch });
           else ignoredIds.add(item.id);
         }
         if (candidates.length > 1)
@@ -826,10 +832,11 @@ async function captureCloudTurn(state: ChatgptTurnState): Promise<ChatgptTurn> {
             limitations: [],
           });
         if (candidates.length === 1) {
-          const conversation = candidates[0]!;
+          const { conversation, promptMatch } = candidates[0]!;
           boundId = conversation.id;
+          boundPromptMatch = promptMatch;
           latest = conversation;
-          if (conversation.complete) return completedCloudTurn(state, conversation);
+          if (conversation.complete) return completedCloudTurn(state, conversation, promptMatch);
         }
       }
     } catch (error) {
@@ -873,7 +880,8 @@ async function captureCloudTurn(state: ChatgptTurnState): Promise<ChatgptTurn> {
 
 function completedCloudTurn(
   state: ChatgptTurnState,
-  conversation: CloudConversation
+  conversation: CloudConversation,
+  promptMatch: ChatgptPromptMatch
 ): ChatgptTurn {
   const { config, trial } = state;
   // Work Cloud adds its runtime suffix to the selected desktop model.
@@ -930,8 +938,8 @@ function completedCloudTurn(
       },
       correlation: {
         ...metadata.correlation,
-        nativePromptMatch: 'exact',
-        nativePromptSha256: metadata.correlation.promptSha256,
+        nativePromptMatch: promptMatch,
+        nativePromptSha256: createHash('sha256').update(conversation.prompt).digest('hex'),
       },
       telemetry: {
         toolCallCount: conversation.toolCalls.length,

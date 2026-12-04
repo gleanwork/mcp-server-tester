@@ -1,5 +1,6 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExternalClientFailureKind } from '../clientTelemetryTypes.js';
@@ -369,6 +370,43 @@ describe('one trial, in order', () => {
     expect(result.success).toBe(true);
     expect(clock.now).toBe(31_000);
     expect(listCloudConversations).toHaveBeenCalledTimes(2);
+  });
+
+  it('binds a Linux Cloud conversation with verified Markdown URL serialization', async () => {
+    const id = '6b009631-d634-8326-9bb2-b5bd4122d71c';
+    const prompt = 'https://example.com/path?x=1&y=2 \nWhat changed?';
+    const stored = '[https://example.com/path?x=1&y=2](https://example.com/path?x=1\\&y=2)\nWhat changed?';
+    const state = turnState('/home/synthetic', true);
+    state.trial.input = prompt;
+    state.trial.submittedInput = prompt;
+    state.config.options = { ...state.config.options, promptWhitespace: 'lineEdges' };
+    state.config.firstParty = {
+      serverName: 'glean_default', expectedEmail: 'eval@example.com',
+      expectedAccountId: 'account-12345678',
+      expectedOrganizationId: 'org-example123456',
+      workLocation: 'cloud',
+      source: { kind: 'cdp', endpoint: 'http://127.0.0.1:9223' },
+      acknowledgeToolPolicyIsNotASandbox: true,
+    };
+    state.cloudBaseline = new Set();
+    vi.mocked(listCloudConversations).mockResolvedValue([
+      { id, origin: 'tpp', createdAt: '1970-01-01T00:00:01.000Z' },
+    ]);
+    vi.mocked(readCloudConversation).mockResolvedValue({
+      id, turnId: 'turn-123', prompt: stored,
+      createdAt: '1970-01-01T00:00:01.000Z',
+      response: 'The policy changed.', complete: true,
+      toolCalls: [], limitations: [],
+    });
+    const result = await captureChatgptTurn(state);
+    expect(result).toMatchObject({
+      success: true,
+      clientMetadata: { correlation: {
+        promptUnchanged: true,
+        nativePromptMatch: 'native_whitespace_normalized',
+        nativePromptSha256: createHash('sha256').update(stored).digest('hex'),
+      } },
+    });
   });
 
   it('reads unrelated Cloud tasks once and polls only the bound conversation', async () => {

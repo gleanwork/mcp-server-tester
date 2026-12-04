@@ -1177,7 +1177,7 @@ export type ChatgptPromptMatch =
   | 'native_terminal_lf'
   | 'native_markdown_escaped'
   | 'native_whitespace_normalized';
-function promptMatchKind(
+export function promptMatchKind(
   stored: string,
   prompt: string,
   options: ChatgptTranscriptPolicy
