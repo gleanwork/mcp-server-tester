@@ -359,8 +359,11 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
       read(value);
       // Linux exposes the blank line of `A\n\nB` as its own paragraph whose
       // whole text is one LF. Only the entry collector may use that marker.
+      // An empty paragraph is no evidence of a boundary: a draft with one (a
+      // common contenteditable shape) keeps its flat readback, as on main.
       const plain =
         role === 'paragraph' &&
+        value !== '' &&
         (value === BLANK_PARAGRAPH || !/[\r\n\ufffc]/u.test(value))
           ? value
           : undefined;

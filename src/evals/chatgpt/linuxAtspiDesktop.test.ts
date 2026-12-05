@@ -632,6 +632,24 @@ describe('composer text', () => {
     }
   });
 
+  it('keeps the flat readback of a draft with an empty paragraph, which matches as on main', async () => {
+    // An empty paragraph beside the content is no boundary evidence, so the
+    // draft reads back flat and its prompt still matches (Send isn't blocked).
+    for (const values of [
+      ['Hello', ''],
+      ['', 'Hello'],
+    ]) {
+      const { bus, editor } = paragraphs(values);
+      const desktop = desktopFor(bus);
+      const control = { ref: bus.ref(editor) } as AtspiChatgptNode;
+      expect(await read(bus, editor)).toBe('Hello');
+      expect(await desktop.matchesPrompt(control, 'Hello')).toBe(true);
+      expect(await desktop.matchesPrompt(control, 'Hello\n\nHello')).toBe(
+        false
+      );
+    }
+  });
+
   it('opens unchanged plain multiline prompts and sends once only after both structural readbacks', async () => {
     for (const separator of ['\n', '\n\n']) {
       const { bus, editor } = paragraphs();
