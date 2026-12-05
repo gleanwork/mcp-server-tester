@@ -420,10 +420,10 @@ Preparation never supplies an evaluation query or activates Send.
 Submission re-verifies the prepared surface and asks MST to hand off the original
 prompt unchanged, including all Unicode and whitespace. It opens that draft
 once and requires matching composer Text **before and after** any optional mode
-correction. A match is only `text == prompt` or `text == prompt + '\n'`: the one
-additional native terminal LF is a bounded representation, not a query edit.
-This is the same allowance as native `exact_prompt` correlation. Two or more
-additional LFs, changed prefixes or suffixes, and trimmed spaces do not match.
+correction. Flat-text matching accepts `text == prompt` or `text == prompt + '\n'`:
+the one additional native terminal LF is a bounded representation, not a query
+edit. Explicit plain-paragraph evidence has the additional bounded rule below.
+Changed prefixes or suffixes and trimmed spaces do not match.
 If the deep link changed mode, MST permits one fixed Switch mode menu selection
 back to the requested surface. The draft must still match after that selection.
 There is no trimming, newline cleanup, other normalization, reopen, rewrite,
@@ -460,12 +460,28 @@ exceeded budgets fail closed. Each read permits at most 256 node visits, 16 leve
 including the root, and 2 MiB of cumulative source UTF-8 bytes (including object
 characters and static leaf content) and expanded output, within the driver deadline.
 
+An entry whose Text consists entirely of two or more U+FFFC markers can expose
+ordered plain paragraphs through those markers' explicit Hypertext links. Each
+link must have one anchor and a distinct paragraph target, whose Text contains
+no object characters or line feeds. Readback projects each observed boundary as
+one LF. Both pre-Send checks also retain the paragraph structure: an observed
+boundary may represent exactly one or two original input LFs, as seen in the
+Linux editor. Linux can also expose the blank line of `A\n\nB` as its own
+linked paragraph whose whole Text is one LF. That marker counts only as the
+second LF of a boundary between two plain paragraphs; it is rejected at the
+start or end, when repeated, or with any other content. Paragraph contents,
+including spaces, must still match exactly.
+This rule does not use direct-child order or change the deep-link prompt.
+Native transcript correlation is checked separately; readback alone never credits an answer.
+Lists, indentation, rich blocks, empty paragraphs,
+three-or-more-LF separators, and leading or trailing LFs are not accepted by
+structural paragraph matching.
+
 All other literal text is unchanged, including whitespace, line feeds, and
-unresolved U+FFFC. No paragraph separators are invented: missing reported
-separators cause the comparison to fail if the prompt contains them. Send stays
-blocked until the expanded text equals the unchanged prompt or that prompt plus
-one terminal LF, and exactly one enabled Send control exists. The one exception is
-inline code: the composer shows `` `x` `` as a code span, so its accessible text
+unresolved U+FFFC. Without explicit paragraph evidence, missing separators still
+fail the comparison. Send stays blocked until one of these bounded readback
+checks succeeds and exactly one enabled Send control exists. Inline code has
+one additional rendering allowance: the composer shows `` `x` `` as a code span, so its accessible text
 omits those two backticks. A draft that equals the prompt with every single-backtick
 span (no backticks or line feeds inside, not part of a longer backtick run) shown
 without its backticks also matches. The sent message is still matched with the
