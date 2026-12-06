@@ -1,7 +1,8 @@
 /**
  * The MST mark: a check between square brackets (assets/brand/). This is the small drawing from
  * favicon.svg, aligned to a 16-unit pixel grid, which the brand guide uses at 24px and below.
- * The brackets follow the text color; the check is Glean blue, lighter in dark mode for contrast.
+ * It takes favicon.svg's colors: near-black brackets that turn white in dark mode, and a Glean
+ * blue check that turns lighter in dark mode for contrast.
  */
 export function Logo({
   className = '',
