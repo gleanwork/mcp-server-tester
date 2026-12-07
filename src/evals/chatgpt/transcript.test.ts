@@ -387,6 +387,9 @@ describe('marker-free native correlation', () => {
       ['```yaml\nkey: value\n```\n', '```\nkeys: value\n```'],
       ['yaml\nkey: value\n', 'key: value'],
       ['``` yaml ` x\nkey\n', '```\nkey'],
+      // Only a one-token label: other fence-line text is content.
+      ['~~~ Part 3 ~~~\nkey\n~~~\n', '~~~ Part 2 ~~~\nkey\n~~~'],
+      ['```yaml title\nkey\n```\n', '```yaml\nkey\n```'],
     ] as const)
       expect(linux(stored, prompt, 'renderedText')).toBeUndefined();
   });

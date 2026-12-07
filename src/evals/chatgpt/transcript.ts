@@ -1203,9 +1203,16 @@ function promptMatchKind(
     ? 'native_markdown_rendered'
     : undefined;
 }
-/** Text whose code-fence lines keep only their fence; a comparison key input. */
+/**
+ * Text whose code-fence lines drop a one-token language label (`yaml`), keeping
+ * only their fence; a comparison key input. Any other text on a fence line
+ * (`~~~ Part 3 ~~~`) is content and stays. Lines indented 4+ are code, not fences.
+ */
 function withoutFenceInfo(text: string): string {
-  return text.replace(/^([ \t]*(?:`{3,}|~{3,}))[^`\n]*$/gmu, '$1');
+  return text.replace(
+    /^([ \t]{0,3}(?:`{3,}|~{3,}))[ \t]*[\w+#.-]*[ \t]*$/gmu,
+    '$1'
+  );
 }
 /** A stored native message without self-labelled link destinations or numeric entities. */
 function renderedNativeText(stored: string): string {
