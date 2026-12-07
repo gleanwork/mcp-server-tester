@@ -1212,9 +1212,7 @@ function promptMatchKind(
   if (
     !split ||
     (hasCode && spaced !== body) ||
-    split.texts.some((text) =>
-      /<[!/?A-Za-z]/.test(text.replace(MARKDOWN_ESCAPE, ''))
-    )
+    split.texts.some((text) => /<[!/?A-Za-z]/.test(maskEscapes(text)))
   )
     return undefined;
   if (!hasStrayBackslash(spaced) && unescapeMarkdown(spaced) === prompt)
@@ -1241,6 +1239,14 @@ function promptMatchKind(
 }
 /** Escaped ASCII punctuation the Linux app is observed to write. */
 const MARKDOWN_ESCAPE = /\\[\\`*_{}[\]()#+.!:<>-]/g;
+/**
+ * Text with each escape replaced by one NUL, for syntax guards. Deleting it
+ * instead would glue its neighbours into syntax (`<\_id>` into a tag,
+ * `[x]\*(y)` into a link); NUL is no Markdown or HTML syntax character.
+ */
+function maskEscapes(text: string): string {
+  return text.replace(MARKDOWN_ESCAPE, '\0');
+}
 /**
  * Plain text (outside code) with verified native autolinks unwrapped and
  * escapes removed; undefined when anything else remains.
@@ -1279,9 +1285,7 @@ function nativePlainText(text: string): string | undefined {
   if (
     hasStrayBackslash(unlinked) ||
     (unlinked !== text &&
-      /\][([]|!\[|^ {0,3}\[[^\]]*\]:/m.test(
-        unlinked.replace(MARKDOWN_ESCAPE, '')
-      ))
+      /\][([]|!\[|^ {0,3}\[[^\]]*\]:/m.test(maskEscapes(unlinked)))
   )
     return undefined;
   return unescapeMarkdown(unlinked);

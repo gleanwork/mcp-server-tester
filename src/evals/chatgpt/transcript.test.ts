@@ -562,6 +562,9 @@ describe('marker-free native correlation', () => {
     for (const [stored, prompt] of [
       ['Use \\<div class="x"> here\n', 'Use <div class="x"> here'],
       [`See \\<b>x\\</b> at ${link}\n`, `See <b>x</b> at ${url}`],
+      // A removed escape never glues its neighbours into syntax.
+      [`Field <\\_id> at ${link}\n`, `Field <_id> at ${url}`],
+      [`[x]\\*(y) ${link}\n`, `[x]*(y) ${url}`],
     ] as const)
       expect(linux(stored, prompt)).toMatchObject({
         complete: true,
@@ -571,6 +574,9 @@ describe('marker-free native correlation', () => {
       [`See <b>x</b> at ${link}\n`, `See <b>x</b> at ${url}`],
       // An unescaped `<` before a link is raw HTML: no allowances.
       [`See <b x=1> ${link}\n`, `See <b x=1> ${url}`],
+      // ...nor hides syntax beside it.
+      [`See \\*<b>x</b> at ${link}\n`, `See *<b>x</b> at ${url}`],
+      [`[x]\\*[y](z) ${link}\n`, `[x]*[y](z) ${url}`],
     ] as const)
       expect(linux(stored, prompt)).toBeUndefined();
   });
