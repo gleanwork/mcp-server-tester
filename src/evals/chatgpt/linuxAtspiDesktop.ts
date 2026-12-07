@@ -268,6 +268,9 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     if (this.promptWhitespace !== 'renderedText') return false;
     // Opt-in: the editor rendered the Markdown (list markers, headings, code,
     // emphasis, escapes); its text keeps every letter and digit in order.
+    // The key drops U+FFFC, so a readback with an object MST couldn't read
+    // (part of the draft unseen) must not match.
+    if (text.includes('\ufffc')) return false;
     const rendered = renderedTextKey(prompt);
     return rendered !== '' && renderedTextKey(text) === rendered;
   }

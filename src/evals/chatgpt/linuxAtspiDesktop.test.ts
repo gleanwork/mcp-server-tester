@@ -770,6 +770,29 @@ describe('composer text', () => {
     ).toBe(false);
   });
 
+  it('never matches a renderedText readback with an object it could not read', async () => {
+    // The second paragraph's link is gone, so the readback keeps its U+FFFC
+    // and MST never saw that part of the draft.
+    const { bus, editor } = paragraphs();
+    editor.links.delete(1);
+    const node = { ref: bus.ref(editor) } as AtspiChatgptNode;
+    expect(await read(bus, editor)).toBe(
+      'Read https://example.com/report \ufffc'
+    );
+    for (const promptWhitespace of [
+      undefined,
+      'exact',
+      'lineEdges',
+      'renderedText',
+    ] as const)
+      expect(
+        await desktopFor(
+          bus,
+          promptWhitespace ? { promptWhitespace } : {}
+        ).matchesPrompt(node, 'Read https://example.com/report')
+      ).toBe(false);
+  });
+
   it('accepts Markdown-parsed line-edge whitespace only with promptWhitespace lineEdges', async () => {
     // Observed on Linux ChatGPT 26.1120.50957: with a URL the editor parses the
     // prompt as Markdown, dropping line-edge spaces and blank lines and keeping
