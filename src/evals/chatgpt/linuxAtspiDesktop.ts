@@ -33,7 +33,11 @@ import {
   type ChatgptLinuxDesktop,
   type ChatgptNode,
 } from './linuxDriver.js';
-import { lineEdgeText, type ChatgptPromptWhitespace } from './promptText.js';
+import {
+  lineEdgeText,
+  renderedTextKey,
+  type ChatgptPromptWhitespace,
+} from './promptText.js';
 
 const APP_NAMES = new Set(['chatgpt', 'codex', 'codex-launcher']);
 const MAX_APPS = 128;
@@ -256,11 +260,19 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     // Exact plain-line evidence reproduces every LF; nothing is normalized.
     if (lines !== undefined && lines === prompt) return true;
     if (matchesPrompt(text, prompt, paragraphs)) return true;
-    if (this.promptWhitespace !== 'lineEdges') return false;
+    if (this.promptWhitespace === 'exact') return false;
     // Opt-in: the editor parsed the prompt as Markdown, keeping every other
     // character and line in order but not line-edge spaces or blank lines.
     const key = lineEdgeText(prompt);
-    return key !== '' && lineEdgeText(softText ?? text) === key;
+    if (key !== '' && lineEdgeText(softText ?? text) === key) return true;
+    if (this.promptWhitespace !== 'renderedText') return false;
+    // Opt-in: the editor rendered the Markdown (list markers, headings, code,
+    // emphasis, escapes); its text keeps every letter and digit in order.
+    // The key drops U+FFFC, so a readback with an object MST couldn't read
+    // (part of the draft unseen) must not match.
+    if (text.includes('\ufffc')) return false;
+    const rendered = renderedTextKey(prompt);
+    return rendered !== '' && renderedTextKey(text) === rendered;
   }
 
   /**

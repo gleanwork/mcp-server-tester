@@ -25,6 +25,7 @@ import {
   INPUT_LIMIT,
   composer,
 } from './linuxDriver.js';
+import type { ChatgptPromptWhitespace } from './promptText.js';
 
 const PROMPT = '  π 😀e\u0301\n\nExact.  \n';
 const UNREADABLE = [
@@ -703,6 +704,93 @@ describe('composer text', () => {
     expect(await desktop.matchesPrompt(node, 'Explain:\n  at a.js:1')).toBe(
       false
     );
+  });
+
+  it('accepts a rendered Markdown draft by letters and digits only with promptWhitespace renderedText', async () => {
+    // Observed on Linux ChatGPT 26.1120.50957: the editor renders a Markdown
+    // prompt. List items carry their marker as text ("• " or "1. ") and drop
+    // the source marker; code, emphasis and escape syntax are not shown.
+    const rendered = (values: string[], listItems: number[]) => {
+      const fixture = paragraphs(values);
+      for (const index of listItems) fixture.items[index]!.role = 'list item';
+      return {
+        node: { ref: fixture.bus.ref(fixture.editor) } as AtspiChatgptNode,
+        desktop: (promptWhitespace?: ChatgptPromptWhitespace) =>
+          desktopFor(fixture.bus, promptWhitespace ? { promptWhitespace } : {}),
+      };
+    };
+    for (const [values, listItems, prompt] of [
+      [
+        ['Find docs:', '\u2022 onboarding guide'],
+        [1],
+        'Find docs:\n- onboarding guide',
+      ],
+      [
+        ['Find `docs`:', '\u2022 onboarding_guide', '\u2022 setup'],
+        [1, 2],
+        'Find `docs`:\n* onboarding\\_guide\n  * **setup**',
+      ],
+      [
+        ['# Plan', '1. first step', '2. second step'],
+        [1, 2],
+        '# Plan\n1. first step\n2. second step',
+      ],
+      [['Find docs:', '1. first step'], [1], '## Find docs:\n\n1. first step'],
+    ] as const) {
+      const { node, desktop } = rendered([...values], [...listItems]);
+      expect(await desktop('renderedText').matchesPrompt(node, prompt)).toBe(
+        true
+      );
+      for (const mode of [undefined, 'exact', 'lineEdges'] as const)
+        expect(await desktop(mode).matchesPrompt(node, prompt)).toBe(false);
+      // Every letter and digit, and their order, must still match.
+      for (const other of [
+        prompt.replace('docs', 'doc').replace('Plan', 'Plans'),
+        prompt.replace('first', 'frist').replace('Find', 'find'),
+        `${prompt}\nMore.`,
+        prompt.split('\n').reverse().join('\n'),
+        prompt.replace(/step|guide/u, 'step 3'),
+      ])
+        if (other !== prompt)
+          expect(await desktop('renderedText').matchesPrompt(node, other)).toBe(
+            false
+          );
+    }
+    // A rendered ordered list's numbers are content.
+    const ordered = rendered(['Do:', '1. first'], [1]);
+    expect(
+      await ordered
+        .desktop('renderedText')
+        .matchesPrompt(ordered.node, 'Do:\n- first')
+    ).toBe(false);
+    // A prompt without letters or digits has nothing to compare.
+    const blank = rendered(['\u2022 -'], [0]);
+    expect(
+      await blank.desktop('renderedText').matchesPrompt(blank.node, '- -')
+    ).toBe(false);
+  });
+
+  it('never matches a renderedText readback with an object it could not read', async () => {
+    // The second paragraph's link is gone, so the readback keeps its U+FFFC
+    // and MST never saw that part of the draft.
+    const { bus, editor } = paragraphs();
+    editor.links.delete(1);
+    const node = { ref: bus.ref(editor) } as AtspiChatgptNode;
+    expect(await read(bus, editor)).toBe(
+      'Read https://example.com/report \ufffc'
+    );
+    for (const promptWhitespace of [
+      undefined,
+      'exact',
+      'lineEdges',
+      'renderedText',
+    ] as const)
+      expect(
+        await desktopFor(
+          bus,
+          promptWhitespace ? { promptWhitespace } : {}
+        ).matchesPrompt(node, 'Read https://example.com/report')
+      ).toBe(false);
   });
 
   it('accepts Markdown-parsed line-edge whitespace only with promptWhitespace lineEdges', async () => {

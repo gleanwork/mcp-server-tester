@@ -153,7 +153,8 @@ export interface ExternalClientCorrelationMetadata {
     | 'exact'
     | 'native_terminal_lf'
     | 'native_markdown_escaped'
-    | 'native_whitespace_normalized';
+    | 'native_whitespace_normalized'
+    | 'native_markdown_rendered';
   nativePromptSha256?: string;
 }
 
