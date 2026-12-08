@@ -455,6 +455,24 @@ describe('verdict parsing', () => {
     ).toThrow(/together/);
   });
 
+  it('reads magnitude as the gap, and gap_score as its older name', () => {
+    expect(parseSlotVerdict({ preferred: 'b', magnitude: 4 }, false)).toEqual(
+      parseSlotVerdict({ preferred: 'b', gap_score: 4 }, false)
+    );
+    expect(() =>
+      parseSlotVerdict({ preferred: 'A', magnitude: 6 }, true)
+    ).toThrow('magnitude must be a number from 0 to 5');
+    expect(() =>
+      parseSlotVerdict({ preferred: 'tie', magnitude: 2 }, true)
+    ).toThrow('tie verdict must use magnitude 0');
+    expect(() =>
+      parseSlotVerdict({ preferred: 'A', magnitude: 3, gap_score: 3 }, true)
+    ).toThrow('magnitude and gap_score name the same value');
+    expect(() => parseSlotVerdict({ preferred: 'A' }, true)).toThrow(
+      'magnitude (or gap_score) must be a number from 0 to 5'
+    );
+  });
+
   it('reads the first JSON object around prose and fences', () => {
     expect(firstJsonObject('x {"a": {"b": "}"}} y {"c": 1}')).toEqual({
       a: { b: '}' },

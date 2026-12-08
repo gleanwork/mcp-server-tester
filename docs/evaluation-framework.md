@@ -689,11 +689,13 @@ stages it is after), and `{{file.text:<path>}}` / `{{file.json:<path>}}` (a
 workspace file). A JSON string that is a single placeholder takes its value,
 not its text.
 
-A verdict stage answers `{ "preferred": "A" | "B" | "tie", "gap_score": 0-5 }`
-about slots A and B (or both `absolute_score_a`/`_b`, 0-10), plus an optional
-`explanation`. MST maps slots back to baseline and candidate: the preference
-from `overall`, its strength `gap_score / 5`. A stage that fails, or a verdict
-that isn't one, fails the comparison. The preference's `version` is the
+A verdict stage answers `{ "preferred": "A" | "B" | "tie", "magnitude": 0-5 }`
+about slots A and B, plus an optional `explanation`. `gap_score` is the older
+name of `magnitude` and still works; an answer with both fails. With neither,
+the verdict gives both `absolute_score_a`/`_b`, 0-10. A tie has magnitude 0.
+MST maps slots back to baseline and candidate: the preference from `overall`,
+its strength `magnitude / 5`. A stage that fails, or a verdict that isn't one,
+fails the comparison. The preference's `version` is the
 bundle's SHA-256 unless the bundle sets one; `metadata` records which slot held
 the candidate, each verdict by slot, and each stage's tool calls.
 
