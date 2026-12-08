@@ -1194,11 +1194,25 @@ function promptMatchKind(
   // Opt-in (`promptWhitespace: renderedText`): the app stored its own Markdown
   // serialization of the rendered prompt. Compare rendered content only, after
   // dropping verified self-labelled link destinations and numeric character
-  // references, which carry no visible text of their own.
-  const key = renderedTextKey(prompt);
-  return key !== '' && renderedTextKey(renderedNativeText(stored)) === key
+  // references, which carry no visible text of their own. Code-fence info
+  // strings are dropped on both sides: the app labels code it fences (an
+  // indented block, say) with a language of its own choosing.
+  const key = renderedTextKey(withoutFenceInfo(prompt));
+  return key !== '' &&
+    renderedTextKey(withoutFenceInfo(renderedNativeText(stored))) === key
     ? 'native_markdown_rendered'
     : undefined;
+}
+/**
+ * Text whose code-fence lines drop a one-token language label (`yaml`), keeping
+ * only their fence; a comparison key input. Any other text on a fence line
+ * (`~~~ Part 3 ~~~`) is content and stays. Lines indented 4+ are code, not fences.
+ */
+function withoutFenceInfo(text: string): string {
+  return text.replace(
+    /^([ \t]{0,3}(?:`{3,}|~{3,}))[ \t]*[\w+#.-]*[ \t]*$/gmu,
+    '$1'
+  );
 }
 /** A stored native message without self-labelled link destinations or numeric entities. */
 function renderedNativeText(stored: string): string {
