@@ -705,6 +705,77 @@ describe('composer text', () => {
     );
   });
 
+  it('accepts Markdown-parsed line-edge whitespace only with promptWhitespace lineEdges', async () => {
+    // Observed on Linux ChatGPT 26.1120.50957: with a URL the editor parses the
+    // prompt as Markdown, dropping line-edge spaces and blank lines and keeping
+    // soft line breaks as LFs inside one paragraph.
+    const url = 'https://example.test/doc?a=1';
+    for (const [values, prompt] of [
+      [[url, 'Summarize this page.'], `${url}\n\n Summarize this page.`],
+      [[url, 'Summarize this page.'], `${url}\n\n\n  Summarize this page.`],
+      [
+        [`Read this:\n${url}`, 'Summarize it.'],
+        `Read this:\n${url}\n\n Summarize it.`,
+      ],
+      [
+        [url, `First line\n${url}`, 'Second\nThird'],
+        `${url} \n\nFirst line\n${url}\n\nSecond\nThird`,
+      ],
+    ] as const) {
+      const fixture = paragraphs([...values]);
+      const node = { ref: fixture.bus.ref(fixture.editor) } as AtspiChatgptNode;
+      const edges = desktopFor(fixture.bus, { promptWhitespace: 'lineEdges' });
+      expect(await edges.matchesPrompt(node, prompt)).toBe(true);
+      expect(await desktopFor(fixture.bus).matchesPrompt(node, prompt)).toBe(
+        false
+      );
+      // Every other character, and the order of the lines, must still match.
+      for (const other of [
+        prompt.replace('Summ', 'summ').replace('Sec', 'sec'),
+        prompt.replace(url, `${url}x`),
+        prompt.replace(/ (?=\S)/u, '  ').replace(/(\S) (\S)/u, '$1$2'),
+        `${prompt}\nMore.`,
+        prompt.split('\n').reverse().join('\n'),
+      ])
+        if (other !== prompt)
+          expect(await edges.matchesPrompt(node, other)).toBe(false);
+    }
+    // One linked paragraph: its soft breaks are the prompt's lines.
+    const single = linked(`${url}\nSummarize it.`);
+    const node = { ref: single.bus.ref(single.editor) } as AtspiChatgptNode;
+    const edges = desktopFor(single.bus, { promptWhitespace: 'lineEdges' });
+    expect(await edges.matchesPrompt(node, `${url} \nSummarize it.`)).toBe(
+      true
+    );
+    expect(await edges.matchesPrompt(node, `${url} \nSummarise it.`)).toBe(
+      false
+    );
+    expect(
+      await desktopFor(single.bus).matchesPrompt(node, `${url} \nSummarize it.`)
+    ).toBe(false);
+    // A list item is not a paragraph line; its marker is content.
+    const listed = paragraphs([url, 'Summarize it.']);
+    listed.items[1]!.role = 'list item';
+    expect(
+      await desktopFor(listed.bus, {
+        promptWhitespace: 'lineEdges',
+      }).matchesPrompt(
+        { ref: listed.bus.ref(listed.editor) } as AtspiChatgptNode,
+        `${url}\n\nSummarize it.`
+      )
+    ).toBe(false);
+    // A whitespace-only prompt has no lines to compare.
+    const blank = paragraphs(['\n', '\n']);
+    expect(
+      await desktopFor(blank.bus, {
+        promptWhitespace: 'lineEdges',
+      }).matchesPrompt(
+        { ref: blank.bus.ref(blank.editor) } as AtspiChatgptNode,
+        ' \n'
+      )
+    ).toBe(false);
+  });
+
   it('sends an indented plain-line prompt once after both exact readbacks', async () => {
     const { bus, editor } = paragraphs(['Explain:', '\n', '  at a.js:1']);
     editor.value = '';
