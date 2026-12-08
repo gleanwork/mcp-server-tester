@@ -447,6 +447,53 @@ describe('marker-free native correlation', () => {
     }
   });
 
+  it('accepts literal bracketed text beside unwrapped self-labelled links', () => {
+    const link = '[https://example.test/docs](https://example.test/docs)';
+    const url = 'https://example.test/docs';
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    // Observed on Linux ChatGPT 26.1120.50957: literal brackets stay unescaped.
+    for (const [stored, prompt] of [
+      [`[9:45 AM] Ana: see ${link}\n`, `[9:45 AM] Ana: see ${url}`],
+      [`${link} [draft] and [v2]\n`, `${url} [draft] and [v2]`],
+      [`Note [ ${link} ]\n`, `Note [ ${url} ]`],
+    ] as const)
+      expect(linux(stored, prompt)).toMatchObject({
+        complete: true,
+        promptMatch: 'native_markdown_escaped',
+      });
+    // Remaining link syntax still refuses, even when the text would match.
+    for (const [stored, prompt] of [
+      // A link right after `[` is never unwrapped (unchanged).
+      [`[${link}]\n`, `[${url}]`],
+      [
+        `[label](https://example.test/x) ${link}\n`,
+        `[label](https://example.test/x) ${url}`,
+      ],
+      [
+        `[label] (https://example.test/x) ${link}\n`,
+        `[label] (https://example.test/x) ${url}`,
+      ],
+      [`[label][ref] ${link}\n`, `[label][ref] ${url}`],
+      [`![alt] ${link}\n`, `![alt] ${url}`],
+      [
+        `[ref]: https://example.test/x\n${link}\n`,
+        `[ref]: https://example.test/x\n${url}`,
+      ],
+      [
+        `[outer ${link}](https://example.test/outer)\n`,
+        `[outer ${url}](https://example.test/outer)`,
+      ],
+    ] as const)
+      expect(linux(stored, prompt)).toBeUndefined();
+  });
+
   it('does not unwrap self-labelled links in code or nested Markdown links', () => {
     const link = '[https://example.test/docs](https://example.test/docs)';
     const url = 'https://example.test/docs';
