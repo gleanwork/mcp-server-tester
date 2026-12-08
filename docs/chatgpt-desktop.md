@@ -472,7 +472,7 @@ second LF of a boundary between two plain paragraphs; it is rejected at the
 start or end, when repeated, or with any other content. Paragraph contents,
 including spaces, must still match exactly.
 This rule does not use direct-child order or change the deep-link prompt.
-Native transcript correlation is checked separately; readback alone never credits an answer.
+Native matching recognizes the same observed plain-paragraph serialization.
 Lists, indentation, rich blocks, empty paragraphs,
 three-or-more-LF separators, and leading or trailing LFs are not accepted by
 structural paragraph matching.
@@ -532,10 +532,23 @@ after a successful UI receipt.
 The existing strict native transcript contract is shared across both platforms:
 unchanged `exact_prompt` matching (only exact text or one additional native
 terminal LF, reported as `native_terminal_lf`; on Linux only, Markdown
-punctuation backslash-escaped by the app, reported as
-`native_markdown_escaped`), a fresh session and turn for each
-query, and complete native final-answer/model/effort evidence. UI text is never
-treated as an answer.
+punctuation backslash-escaped by the app, self-labelled HTTP(S) links, the exact
+line-final space entity `&#x20;`, and the plain-paragraph serialization described
+above, reported as `native_markdown_escaped`), a fresh session and turn for each
+query, and complete native final-answer/model/effort evidence. For example,
+Linux may store `https://example.test/docs` as
+`[https://example.test/docs](https://example.test/docs)`. The label and destination
+must equal the submitted URL exactly after the supported Markdown unescaping.
+In the destination only, Linux may also store `&` as `\&`; that escape is not
+accepted in labels or ordinary text. Changed labels or destinations, malformed links, and arbitrary whitespace edits
+do not match. In the supported plain-paragraph subset, either one or two original
+LFs may be serialized as one LF. Line-final `&#x20;` preserves an actual space;
+matching never trims that space or decodes arbitrary HTML entities. The new
+serialization allowances are refused in code, indented/list/quote containers,
+and raw HTML (including comments). Self-labelled-link decoding also refuses
+images, titles, and nested links. Existing exact and backslash-escaped matches
+remain unchanged. This does not relax unique-session or bound-turn checks.
+UI text is never treated as an answer.
 Explicit `prompt_marker` correlation remains opt-in.
 
 If a truncated JSONL record is followed by an unfinished native replacement with
