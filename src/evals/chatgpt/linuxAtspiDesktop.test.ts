@@ -553,6 +553,250 @@ describe('composer text', () => {
     );
   });
 
+  /** Observed shape: adjacent root markers explicitly link to plain paragraphs. */
+  function paragraphs(
+    values = ['Read https://example.com/report ', 'Then summarize.']
+  ) {
+    const fixture = linked(values[0]);
+    const items = values.map((value) =>
+      accessible('synthetic paragraph', 'paragraph', {
+        editable: true,
+        value,
+      })
+    );
+    fixture.editor.value = '\ufffc'.repeat(items.length);
+    // Deliberately reverse child order: only Hypertext offsets supply order.
+    fixture.editor.children = [...items].reverse();
+    fixture.editor.links.clear();
+    items.forEach((item, index) => link(fixture.editor, index, item));
+    return { ...fixture, items };
+  }
+
+  it('preserves explicit paragraph boundaries without guessing the number of input LFs', async () => {
+    const { bus, editor } = paragraphs();
+    expect(await read(bus, editor)).toBe(
+      'Read https://example.com/report \nThen summarize.'
+    );
+    expect(names(bus)).toEqual([]);
+    const desktop = desktopFor(bus);
+    const control = { ref: bus.ref(editor) } as AtspiChatgptNode;
+    for (const separator of ['\n', '\n\n']) {
+      expect(
+        await desktop.matchesPrompt(
+          control,
+          `Read https://example.com/report ${separator}Then summarize.`
+        )
+      ).toBe(true);
+    }
+    expect(
+      await desktop.matchesPrompt(
+        control,
+        'Read https://example.com/report Then summarize.'
+      )
+    ).toBe(false);
+  });
+
+  it('accepts the observed blank-line paragraph only between two plain paragraphs', async () => {
+    // Observed on Linux ChatGPT 26.1120.50957: `A\n\nB` exposes A, a paragraph
+    // whose whole text is one LF, then B.
+    const { bus, editor } = paragraphs(['First.', '\n', 'Second.']);
+    const desktop = desktopFor(bus);
+    const control = { ref: bus.ref(editor) } as AtspiChatgptNode;
+    expect(await read(bus, editor)).toBe('First.\nSecond.');
+    expect(await desktop.matchesPrompt(control, 'First.\n\nSecond.')).toBe(
+      true
+    );
+    for (const prompt of [
+      'First.Second.',
+      'First.\n\n\nSecond.',
+      'First.\n\nChanged.',
+      '- First.\n\nSecond.',
+    ])
+      expect(await desktop.matchesPrompt(control, prompt)).toBe(false);
+
+    for (const values of [
+      ['\n', 'First.', 'Second.'],
+      ['First.', 'Second.', '\n'],
+      ['First.', '\n', '\n', 'Second.'],
+      ['First.', '\n\n', 'Second.'],
+      ['First.', '\nSecond.'],
+      ['First.', '', 'Second.'],
+    ]) {
+      // No paragraph evidence: only the strict flat projection can match.
+      const fixture = paragraphs(values);
+      const strict = desktopFor(fixture.bus);
+      const node = { ref: fixture.bus.ref(fixture.editor) } as AtspiChatgptNode;
+      const flat = values.join('');
+      for (const prompt of ['First.\n\nSecond.', 'First.\nSecond.'])
+        expect(await strict.matchesPrompt(node, prompt)).toBe(prompt === flat);
+    }
+  });
+
+  it('keeps the flat readback of a draft with an empty paragraph, which matches as on main', async () => {
+    // An empty paragraph beside the content is no boundary evidence, so the
+    // draft reads back flat and its prompt still matches (Send isn't blocked).
+    for (const values of [
+      ['Hello', ''],
+      ['', 'Hello'],
+    ]) {
+      const { bus, editor } = paragraphs(values);
+      const desktop = desktopFor(bus);
+      const control = { ref: bus.ref(editor) } as AtspiChatgptNode;
+      expect(await read(bus, editor)).toBe('Hello');
+      expect(await desktop.matchesPrompt(control, 'Hello')).toBe(true);
+      expect(await desktop.matchesPrompt(control, 'Hello\n\nHello')).toBe(
+        false
+      );
+    }
+  });
+
+  it('opens unchanged plain multiline prompts and sends once only after both structural readbacks', async () => {
+    for (const separator of ['\n', '\n\n']) {
+      const { bus, editor } = paragraphs();
+      editor.value = '';
+      const desktop = desktopFor(bus);
+      const opened: string[] = [];
+      desktop.openPrompt = async (prompt) => {
+        opened.push(prompt);
+        editor.value = '\ufffc\ufffc';
+      };
+      const prompt = `Read https://example.com/report ${separator}Then summarize.`;
+      const driver = new ChatgptDriver(desktop, 60_000, 24);
+      expect((await driver.submit(prompt, 'chatgpt-work')).status).toBe(
+        'submitted'
+      );
+      expect(opened).toEqual([prompt]);
+      expect(bus.calls.filter(([method]) => method === 'doAction')).toEqual([
+        ['doAction', 'Send'],
+      ]);
+      expect(bus.count('linkObject')).toBe(4); // Both readbacks, two paragraphs each.
+    }
+  });
+
+  it('keeps ordinary explicit-link expansion without granting paragraph equivalence', async () => {
+    for (const roles of [
+      ['text', 'text'],
+      ['paragraph', 'text'],
+      ['paragraph', 'list'],
+    ]) {
+      const { bus, editor, items } = paragraphs(['hello', 'world']);
+      items.forEach((item, index) => {
+        item.role = roles[index]!;
+      });
+      const desktop = desktopFor(bus);
+      const control = { ref: bus.ref(editor) } as AtspiChatgptNode;
+      expect(await read(bus, editor)).toBe('helloworld');
+      expect(await desktop.matchesPrompt(control, 'helloworld')).toBe(true);
+      expect(await desktop.matchesPrompt(control, 'hello\nworld')).toBe(false);
+      expect(await desktop.matchesPrompt(control, 'hello\n\nworld')).toBe(
+        false
+      );
+    }
+    const { bus, editor, items } = paragraphs(['hello', 'world']);
+    items[0]!.role = 'text';
+    link(editor, 1, items[0]!);
+    expect(await read(bus, editor)).toBe('hellohello');
+  });
+
+  it('preserves strict flat expansion for non-plain or repeated paragraph targets', async () => {
+    for (const suffix of ['\n', '\r', '\ufffc']) {
+      const { bus, editor } = paragraphs([`First${suffix}`, 'Second']);
+      const desktop = desktopFor(bus);
+      const control = { ref: bus.ref(editor) } as AtspiChatgptNode;
+      expect(await read(bus, editor)).toBe(`First${suffix}Second`);
+      expect(await desktop.matchesPrompt(control, `First${suffix}Second`)).toBe(
+        true
+      );
+      expect(
+        await desktop.matchesPrompt(control, `First${suffix}\n\nSecond`)
+      ).toBe(false);
+    }
+    const nested = paragraphs(['A \ufffc', ' B']);
+    link(
+      nested.items[0]!,
+      2,
+      accessible('inline content', 'text', { editable: true, value: 'link' })
+    );
+    expect(await read(nested.bus, nested.editor)).toBe('A link B');
+    const duplicate = paragraphs(['hello', 'world']);
+    link(duplicate.editor, 1, duplicate.items[0]!);
+    expect(await read(duplicate.bus, duplicate.editor)).toBe('hellohello');
+    expect(
+      await desktopFor(duplicate.bus).matchesPrompt(
+        { ref: duplicate.bus.ref(duplicate.editor) } as AtspiChatgptNode,
+        'hello\n\nhello'
+      )
+    ).toBe(false);
+  });
+
+  it('does not infer paragraphs from unresolved markers or multiple unlinked children', async () => {
+    const { bus, editor } = paragraphs();
+    editor.links.delete(1);
+    expect(await read(bus, editor)).toBe(
+      'Read https://example.com/report \ufffc'
+    );
+    editor.links.clear();
+    expect(await read(bus, editor)).toBe('\ufffc\ufffc');
+    editor.interfaces = editor.interfaces.filter(
+      (name) => name !== 'Hypertext'
+    );
+    expect(await read(bus, editor)).toBe('\ufffc\ufffc');
+  });
+
+  it('keeps literal newline readback strict even when Hypertext is advertised', async () => {
+    const { bus, editor } = paragraphs();
+    editor.value = 'First\nSecond';
+    const desktop = desktopFor(bus);
+    const control = { ref: bus.ref(editor) } as AtspiChatgptNode;
+    expect(await desktop.matchesPrompt(control, 'First\nSecond')).toBe(true);
+    expect(await desktop.matchesPrompt(control, 'First\n\nSecond')).toBe(false);
+  });
+
+  it('bounds paragraph reads and rejects invalid link metadata', async () => {
+    const fixture = paragraphs(['😀', 'x']);
+    expect(await read(fixture.bus, fixture.editor, 11)).toBe('😀\nx');
+    await unavailable(fixture.bus, fixture.editor, 10);
+    const tooMany = paragraphs(Array.from({ length: 256 }, () => 'x'));
+    await unavailable(tooMany.bus, tooMany.editor);
+    expect(tooMany.bus.count('text')).toBe(256); // Root plus at most 255 targets.
+    for (const kind of ['index', 'anchor', 'rpc', 'surrogate']) {
+      const { bus, editor, items } = paragraphs();
+      if (kind === 'index') bus.hooks.linkIndex = () => -2;
+      else if (kind === 'anchor') link(editor, 1);
+      else if (kind === 'rpc')
+        bus.hooks.linkObject = () => new AtspiError('accessibility_dbus_error');
+      else items[1]!.value = 'bad\ud800';
+      await unavailable(bus, editor);
+      expect(names(bus)).toEqual([]);
+    }
+  });
+
+  it('fails closed if the second structural readback differs, without a repeated hand-off', async () => {
+    const { bus, editor, items } = paragraphs();
+    editor.value = '';
+    const desktop = desktopFor(bus);
+    const opened: string[] = [];
+    desktop.openPrompt = async (prompt) => {
+      opened.push(prompt);
+      editor.value = '\ufffc\ufffc';
+    };
+    const original = desktop.matchesPrompt.bind(desktop);
+    let reads = 0;
+    desktop.matchesPrompt = async (control, prompt) => {
+      if (++reads === 2) items[1]!.value = 'Changed.';
+      return original(control, prompt);
+    };
+    const clock = { now: () => 0, sleep: async () => {} };
+    const driver = new ChatgptDriver(desktop, 60_000, 24, { clock });
+    const prompt = 'Read https://example.com/report \n\nThen summarize.';
+    expect(await code(driver.submit(prompt, 'chatgpt-work'))).toBe(
+      'state_transition_unobserved'
+    );
+    expect(opened).toEqual([prompt]);
+    expect(bus.count('doAction')).toBe(0);
+    expect(driver.step).toBe('draft-readback');
+  });
+
   it('falls back to one owned child or a static leaf', async () => {
     for (const hypertext of [false, true])
       for (const isStatic of [false, true])
