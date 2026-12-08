@@ -275,6 +275,49 @@ describe('marker-free native correlation', () => {
     );
   });
 
+  it('accepts only the observed Linux line-initial whitespace entities', () => {
+    // Observed on Linux ChatGPT 26.1120.50957 for unmarked plain prompts.
+    const linux = (stored: string, prompt: string) =>
+      parseChatgptTranscript(
+        serialize(exactTurn(stored)),
+        exact(prompt),
+        0,
+        Infinity,
+        { nativeMarkdownEscapes: true }
+      );
+    for (const [stored, prompt] of [
+      [
+        'Explain:\n&#x20; at a.js:1\n&#x20; at b.js:2\n',
+        'Explain:\n  at a.js:1\n  at b.js:2',
+      ],
+      ['Explain:\n&#x20;   line one\n', 'Explain:\n    line one'],
+      ['Explain:\n&#x9;indented line\n', 'Explain:\n\tindented line'],
+      ['First.\n\n&#x20;lead line\n', 'First.\n\n lead line'],
+      ['&#x20;lead\\_name\n', ' lead_name'],
+    ] as const) {
+      expect(linux(stored, prompt)).toMatchObject({
+        complete: true,
+        promptMatch: 'native_markdown_escaped',
+        nativePromptSha256: createHash('sha256').update(stored).digest('hex'),
+      });
+      expect(
+        parseChatgptTranscript(serialize(exactTurn(stored)), exact(prompt))
+      ).toBeUndefined();
+    }
+    for (const [stored, prompt] of [
+      ['Explain:\n&#x20; at a.js:1\n', 'Explain:\n at a.js:1'],
+      ['Explain:\n&#x20; at a.js:1\n', 'Explain:\n   at a.js:1'],
+      ['Explain: a&#x20;b\n', 'Explain: a b'],
+      ['Explain:\n&#32; at a.js:1\n', 'Explain:\n  at a.js:1'],
+      ['Explain:\n&#x09;line\n', 'Explain:\n\tline'],
+      ['Explain:\n&#x20;&#x20;line\n', 'Explain:\n line'],
+      ['```\n&#x20; code\n```\n', '```\n  code\n```'],
+      ['<pre>\n&#x20; code\n</pre>\n', '<pre>\n  code\n</pre>'],
+      ['`x`\n&#x20; code\n', '`x`\n  code'],
+    ] as const)
+      expect(linux(stored, prompt)).toBeUndefined();
+  });
+
   it('accepts Linux ampersand escapes only in verified self-labelled URL destinations', () => {
     const url =
       'https://example.test/doc?section_id=t.0&view=summary&mode=read';
