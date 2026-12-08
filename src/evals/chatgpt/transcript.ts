@@ -8,6 +8,12 @@ import type { LLMToolCall } from '../mstClient/types.js';
 import type { ExternalClientTelemetry } from '../clientTelemetryTypes.js';
 import { NativeTranscriptError } from '../nativeTranscriptError.js';
 import type { ChatgptSurface } from './driver.js';
+import {
+  lineEdgeText,
+  plainPromptParagraphs,
+  renderedTextKey,
+  type ChatgptPromptWhitespace,
+} from './promptText.js';
 
 const MAX_FILES = 10_000;
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -48,10 +54,15 @@ export interface ChatgptTranscriptPolicy {
   /** Configured MCP labels; native `mcp__<label>` namespaces map back to them. */
   mcpServers?: readonly string[];
   /**
-   * Linux only: the app stores the prompt with Markdown punctuation
-   * backslash-escaped. Accept exactly that form (`native_markdown_escaped`).
+   * Linux only: the app backslash-escapes Markdown punctuation and may wrap
+   * HTTP(S) URLs in self-labelled links (`native_markdown_escaped`).
    */
   nativeMarkdownEscapes?: boolean;
+  /**
+   * `lineEdges` also accepts a native prompt that differs from the sent prompt
+   * only in line-edge spaces and tabs or blank lines. Default `exact`.
+   */
+  promptWhitespace?: ChatgptPromptWhitespace;
 }
 
 /** The app's namespace form of an MCP label: every non-alphanumeric character becomes `_`. */
@@ -1156,14 +1167,67 @@ function contentText(value: unknown): string {
 /**
  * How the client's stored user message equals the submitted prompt. The app may
  * add one terminal LF. On Linux it may also backslash-escape Markdown
- * punctuation (observed: `ALL_TOOLS` stored as `ALL\\_TOOLS`). Any other
- * difference is not a match.
+ * punctuation (observed: `ALL_TOOLS` stored as `ALL\\_TOOLS`) and wrap HTTP(S)
+ * URLs in self-labelled Markdown links, escaping `&` as `\&` in the destination
+ * only. With `promptWhitespace: lineEdges`, lines may also differ only in
+ * line-edge spaces and tabs or blank lines (`native_whitespace_normalized`).
+ * Any other difference is not a match.
  */
 export type ChatgptPromptMatch =
   | 'exact'
   | 'native_terminal_lf'
-  | 'native_markdown_escaped';
+  | 'native_markdown_escaped'
+  | 'native_whitespace_normalized'
+  | 'native_markdown_rendered';
 function promptMatchKind(
+  stored: string,
+  prompt: string,
+  options: ChatgptTranscriptPolicy
+): ChatgptPromptMatch | undefined {
+  const kind = serializedPromptMatchKind(stored, prompt, options);
+  if (
+    kind ||
+    !options.nativeMarkdownEscapes ||
+    options.promptWhitespace !== 'renderedText'
+  )
+    return kind;
+  // Opt-in (`promptWhitespace: renderedText`): the app stored its own Markdown
+  // serialization of the rendered prompt. Compare rendered content only, after
+  // dropping verified self-labelled link destinations and numeric character
+  // references, which carry no visible text of their own. Code-fence info
+  // strings are dropped on both sides: the app labels code it fences (an
+  // indented block, say) with a language of its own choosing.
+  const key = renderedTextKey(withoutFenceInfo(prompt));
+  return key !== '' &&
+    renderedTextKey(withoutFenceInfo(renderedNativeText(stored))) === key
+    ? 'native_markdown_rendered'
+    : undefined;
+}
+/**
+ * Text whose code-fence lines drop a one-token language label (`yaml`), keeping
+ * only their fence; a comparison key input. Any other text on a fence line
+ * (`~~~ Part 3 ~~~`) is content and stays. Lines indented 4+ are code, not fences.
+ */
+function withoutFenceInfo(text: string): string {
+  return text.replace(
+    /^([ \t]{0,3}(?:`{3,}|~{3,}))[ \t]*[\w+#.-]*[ \t]*$/gmu,
+    '$1'
+  );
+}
+/** A stored native message without self-labelled link destinations or numeric entities. */
+function renderedNativeText(stored: string): string {
+  return stored
+    .replace(
+      /\[([^[\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()<>]+)\)/g,
+      (link: string, label: string, destination: string) => {
+        const text = unescapeMarkdown(label);
+        const target = unescapeLinkDestination(destination);
+        return target === text || target === `mailto:${text}` ? label : link;
+      }
+    )
+    .replace(/&#(?:[xX][0-9a-fA-F]+|[0-9]+);/g, ' ');
+}
+function serializedPromptMatchKind(
   stored: string,
   prompt: string,
   options: ChatgptTranscriptPolicy
@@ -1172,16 +1236,148 @@ function promptMatchKind(
   const body = stored.endsWith('\n') ? stored.slice(0, -1) : stored;
   if (body === prompt) return 'native_terminal_lf';
   if (!options.nativeMarkdownEscapes) return undefined;
-  // Every stored backslash must start a Markdown escape; the unescaped text
-  // must then equal the prompt exactly.
-  if (body.replace(/\\[\\`*_{}[\]()#+.!:>-]/g, '').includes('\\'))
+  // Every remaining stored backslash must start a Markdown escape; after
+  // removing only verified native serialization, the text must equal the prompt.
+  if (!hasStrayBackslash(body) && unescapeMarkdown(body) === prompt)
+    return 'native_markdown_escaped';
+  // New serialization allowances apply only to plain text. Link syntax and
+  // entities inside code or raw HTML are literal content, not equivalents:
+  // one-line inline code spans are kept verbatim, and fences, multi-line or
+  // unmatched backticks, block containers, and unescaped HTML are refused.
+  // Linux preserves a line-final space, and a line's first leading space or
+  // tab, as these exact entities. Decode only those observed positions and
+  // spellings; never trim spaces or decode arbitrary HTML. A one-line code
+  // span never starts or ends a line inside itself, so this cannot reach one.
+  if (/^(?:[ \t]+|>|[-+*](?: |$)|\d+[.)](?: |$)|~{3,})/m.test(body))
     return undefined;
-  return unescapeMarkdown(body) === prompt
-    ? 'native_markdown_escaped'
+  const spaced = body
+    .replace(/&#x20;(?=\n|$)/g, ' ')
+    .replace(/(^|\n)&#x(20|9);/g, (_entity, start: string, code: string) =>
+      code === '20' ? `${start} ` : `${start}\t`
+    );
+  const split = inlineCodeSplit(spaced);
+  // With code present, whitespace allowances stay off: only verified links
+  // and escapes outside the code may differ.
+  const hasCode = split !== undefined && split.codes.length > 0;
+  if (
+    !split ||
+    (hasCode && spaced !== body) ||
+    split.texts.some((text) => /<[!/?A-Za-z]/.test(maskEscapes(text)))
+  )
+    return undefined;
+  if (!hasStrayBackslash(spaced) && unescapeMarkdown(spaced) === prompt)
+    return 'native_markdown_escaped';
+  const texts = split.texts.map(nativePlainText);
+  if (texts.some((text) => text === undefined)) return undefined;
+  const nativeText = texts
+    .map((text, index) => text! + (split.codes[index] ?? ''))
+    .join('');
+  if (nativeText === prompt) return 'native_markdown_escaped';
+  if (hasCode) return undefined;
+  // The Linux editor serializes observed plain paragraph boundaries as one LF,
+  // even when the unchanged deep-link prompt separated them with two LFs.
+  const paragraphs = plainPromptParagraphs(prompt);
+  if (paragraphs && nativeText === paragraphs.join('\n'))
+    return 'native_markdown_escaped';
+  // Opt-in (`promptWhitespace: lineEdges`): the editor parsed the prompt as
+  // Markdown and dropped line-edge spaces and blank lines, nothing else.
+  if (
+    options.promptWhitespace !== 'lineEdges' &&
+    options.promptWhitespace !== 'renderedText'
+  )
+    return undefined;
+  // The prompt is never blank (checked above), so neither is its key.
+  return lineEdgeText(nativeText) === lineEdgeText(prompt)
+    ? 'native_whitespace_normalized'
     : undefined;
 }
+/** Escaped ASCII punctuation the Linux app is observed to write. */
+const MARKDOWN_ESCAPE = /\\[\\`*_{}[\]()#+.!:<>-]/g;
+/**
+ * Text with each escape replaced by one NUL, for syntax guards. Deleting it
+ * instead would glue its neighbours into syntax (`<\_id>` into a tag,
+ * `[x]\*(y)` into a link); NUL is no Markdown or HTML syntax character.
+ */
+function maskEscapes(text: string): string {
+  return text.replace(MARKDOWN_ESCAPE, '\0');
+}
+/**
+ * Plain text (outside code) with verified native autolinks unwrapped and
+ * escapes removed; undefined when anything else remains.
+ */
+function nativePlainText(text: string): string | undefined {
+  // Match link syntax before unescaping: escaped brackets are literal text,
+  // not native autolinks. Do not unwrap images or titles; a nested link
+  // leaves link syntax behind and is refused below. Email addresses are
+  // autolinked as `[a@b.c](mailto:a@b.c)`.
+  // Linux also stores `&` as `\&` in the destination only. Decode it there,
+  // after the destination has been tokenized, never in labels or plain text.
+  const unlinked = text
+    .replace(
+      /(?<![\\!])\[(https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>])+)\]\((https?:\/\/(?:\\[\\`*_{}[\]()#+.!:>&-]|[^\s\\[\]()<>])+)\)/g,
+      (link: string, label: string, destination: string) => {
+        const url = unescapeMarkdown(label);
+        return url === unescapeLinkDestination(destination) && URL.canParse(url)
+          ? label
+          : link;
+      }
+    )
+    .replace(
+      /(?<![\\!])\[((?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>@])+@(?:\\[\\`*_{}[\]()#+.!:>-]|[^\s\\[\]()<>@])+)\]\(mailto:((?:\\[\\`*_{}[\]()#+.!:>&-]|[^\s\\[\]()<>])+)\)/g,
+      (link: string, label: string, destination: string) => {
+        const email = unescapeMarkdown(label);
+        return email === unescapeLinkDestination(destination) &&
+          /^[^\s@:/?#]+@[^\s@:/?#]+\.[^\s@:/?#]+$/.test(email)
+          ? label
+          : link;
+      }
+    );
+  // Literal bracketed text (`[9:45 AM]`) is stored unescaped and may sit
+  // beside an unwrapped link. Any remaining link syntax (inline, reference,
+  // image, or definition) means a link was not, or not fully, unwrapped.
+  // CommonMark allows no whitespace after `]`, so `[note] (x)` is text.
+  if (
+    hasStrayBackslash(unlinked) ||
+    (unlinked !== text &&
+      /\][([]|!\[|^ {0,3}\[[^\]]*\]:/m.test(maskEscapes(unlinked)))
+  )
+    return undefined;
+  return unescapeMarkdown(unlinked);
+}
+/**
+ * Split text around one-line inline code spans: a backtick run closed by the
+ * next run of the same length on the same line. `codes[i]` follows
+ * `texts[i]`. Undefined when a fence, a multi-line span, an unmatched
+ * backtick, or an escaped backslash before a backtick leaves the code
+ * boundaries unclear.
+ */
+function inlineCodeSplit(
+  text: string
+): { texts: string[]; codes: string[] } | undefined {
+  if (/^ {0,3}`{3,}/m.test(text) || text.includes('\\\\`')) return undefined;
+  const texts: string[] = [];
+  const codes: string[] = [];
+  let last = 0;
+  for (const match of text.matchAll(
+    /(?<![\\`])(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g
+  )) {
+    texts.push(text.slice(last, match.index));
+    codes.push(match[0]);
+    last = match.index + match[0].length;
+  }
+  texts.push(text.slice(last));
+  return texts.some((part) => part.replace(/\\`/g, '').includes('`'))
+    ? undefined
+    : { texts, codes };
+}
 function unescapeMarkdown(text: string): string {
-  return text.replace(/\\([\\`*_{}[\]()#+.!:>-])/g, '$1');
+  return text.replace(/\\([\\`*_{}[\]()#+.!:<>-])/g, '$1');
+}
+function hasStrayBackslash(text: string): boolean {
+  return text.replace(MARKDOWN_ESCAPE, '').includes('\\');
+}
+function unescapeLinkDestination(text: string): string {
+  return text.replace(/\\([\\`*_{}[\]()#+.!:<>&-])/g, '$1');
 }
 function object(value: unknown): ObjectValue | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)

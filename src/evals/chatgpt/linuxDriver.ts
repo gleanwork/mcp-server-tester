@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto';
 import { AtspiError } from '../linuxAtspiBus.js';
 import { hasLoneSurrogate } from '../urlComponent.js';
+import { plainPromptParagraphs } from './promptText.js';
 import {
   LINUX_CHATGPT_ERROR_CODES,
   type LinuxChatgptErrorCode,
@@ -88,8 +89,10 @@ export interface ChatgptLinuxDesktop<N extends ChatgptNode = ChatgptNode> {
   snapshot(): Promise<N[]>;
   /** The one action of `control` whose name is in `allowed`. Never retried. */
   activate(control: N, allowed: readonly string[]): Promise<void>;
-  /** The composer's exact text, at most `limit` UTF-8 bytes. Never exported. */
+  /** Composer text with observed paragraph boundaries, at most `limit` UTF-8 bytes. Never exported. */
   text(control: N, limit?: number): Promise<string>;
+  /** Optional structural readback; flat-text desktops retain strict text matching. */
+  matchesPrompt?(control: N, prompt: string): Promise<boolean>;
   /** One request to MST to open a draft holding `prompt`. Once per process. */
   openPrompt(prompt: string): Promise<void>;
   /** One real mouse click on the profession choice, at its live geometry. */
@@ -162,16 +165,36 @@ export function composer<N extends ChatgptNode>(nodes: readonly N[]): N {
 const INLINE_CODE = /(?<!`)`([^`\n]+)`(?!`)/g;
 
 /**
- * The same bounded representation as native exact-prompt correlation. Never
- * trims the text or alters the prompt handed to MST for the deep link. The
- * sent message is still correlated with the exact prompt from the native
- * transcript.
+ * Plain paragraph equivalence is only available with explicit ordered AT-SPI
+ * paragraph evidence. The observed editor maps either one or two input LFs
+ * to the same boundary. Never normalize flat text, spaces, or native transcript
+ * correlation, and never change the prompt handed to MST.
  */
-export function matchesPrompt(text: string, prompt: string): boolean {
+export function matchesPrompt(
+  text: string,
+  prompt: string,
+  paragraphs?: readonly string[]
+): boolean {
   const candidates = new Set([prompt, prompt.replace(INLINE_CODE, '$1')]);
-  return [...candidates].some(
-    (value) => text === value || text === `${value}\n`
-  );
+  if (paragraphs === undefined)
+    return [...candidates].some(
+      (value) => text === value || text === `${value}\n`
+    );
+
+  if (
+    paragraphs.length < 2 ||
+    text !== paragraphs.join('\n') ||
+    paragraphs.some((paragraph) => /[\r\n]/u.test(paragraph)) ||
+    !plainPromptParagraphs(text)
+  )
+    return false;
+  return [...candidates].some((value) => {
+    const expected = plainPromptParagraphs(value);
+    return (
+      expected?.length === paragraphs.length &&
+      expected.every((paragraph, index) => paragraph === paragraphs[index])
+    );
+  });
 }
 
 function sha256(text: string): Buffer {
@@ -540,6 +563,12 @@ export class ChatgptDriver<N extends ChatgptNode = ChatgptNode> {
     return this.receipt('ready', surface);
   }
 
+  private async draftMatches(control: N, prompt: string): Promise<boolean> {
+    return this.desktop.matchesPrompt
+      ? this.desktop.matchesPrompt(control, prompt)
+      : matchesPrompt(await this.desktop.text(control), prompt);
+  }
+
   async submit(prompt: unknown, surface: unknown): Promise<ChatgptReceipt> {
     if (typeof prompt !== 'string' || !prompt.trim())
       throw new DriverFailure('invalid_prompt');
@@ -594,8 +623,7 @@ export class ChatgptDriver<N extends ChatgptNode = ChatgptNode> {
     try {
       nodes = await this.wait(
         async (ns) =>
-          this.readyAny(ns) &&
-          matchesPrompt(await this.desktop.text(composer(ns)), prompt),
+          this.readyAny(ns) && (await this.draftMatches(composer(ns), prompt)),
         DRAFT_POLLS
       );
     } catch (error) {
@@ -615,7 +643,7 @@ export class ChatgptDriver<N extends ChatgptNode = ChatgptNode> {
     nodes = await this.wait(
       async (ns) =>
         this.ready(ns, surface) &&
-        matchesPrompt(await this.desktop.text(composer(ns)), prompt) &&
+        (await this.draftMatches(composer(ns), prompt)) &&
         controls(ns, ['Send']).length === 1
     );
     // Exactly one send. No retry, Enter fallback, or resubmission on a missing transcript.

@@ -181,6 +181,8 @@ export default plugin;
   };
   ```
 
+  A shard can run twice. When its first run ends with trials its client never received (the desktop wasn't available, or a reset failed and the rest were blocked), MST runs a shard with only those trials once more, with the same `index` and `attempt: 2` ([ADR 0018](./adr/0018-a-shard-runs-again-for-the-trials-it-never-sent.md)). A runner that names machines after `shard.index`, as above, should name the second one differently, and should free anything the first machine holds on its host before `dispose` returns.
+
   A runner whose machines are Docker hosts, such as cloud VMs, can leave the containers to the built-in `docker` runner, `dockerRunner` (from `./evals`):
   - **`setup`** creates one host and a Docker context for it, and calls `dockerRunner.setup!({ contexts: '<context>', image }, { log, plugins })` with the `plugins` its own `setup` was given. (`setup` is optional on `RunnerDefinition`, hence the `!`.) It then saves that host as the image new hosts boot from. `dockerRunner.open` checks that each context already has the image, and never builds or pulls it, so a host without the image fails every shard.
   - **`open`** returns a runner with `work: ['collect', 'grade']`. Its `runShard` passes both kinds of shard on, and without `work` it would run collect shards only, so `mst grade --runner` would refuse it.
@@ -706,7 +708,14 @@ which paths in it are evidence (`ClientRunResult.artifacts`, `{ dir, include }`)
 The `cowork` client reports its session folder and includes only the audit log
 (`audit.jsonl`), the files the agent wrote (`outputs/`), its transcripts
 (`.claude/projects/*/*.jsonl`) and the tool output it saved to files
-(`.claude/projects/*/*/tool-results`). Before anything grades the trial, MST
+(`.claude/projects/*/*/tool-results`). A first-party (claude.ai) task writes
+its files in Anthropic's cloud VM, under `/mnt/user-data/outputs/`. claude.ai
+lists no task's files, so when the task ends MST reads each output path the
+task named (the files it sent the user, the ones its tools wrote, other output
+paths its events mention) and saves what claude.ai serves as the same
+`outputs/`, up to 10 MiB a file, 50 files and 100 MiB a task. `outputs.json`
+beside it lists each file with its status (`saved`, `missing`, `too_large`,
+`not_a_file` or `error`); a file that can't be read doesn't fail the trial. Before anything grades the trial, MST
 copies what `include` names and nothing else: an allowlist, so a credential
 or setting the client didn't anticipate is never copied. In a pattern, `*`
 matches any characters of one name, but not a leading `.`, as in a shell. A
@@ -883,6 +892,7 @@ Options and their defaults follow. `timeout` is in milliseconds. Required option
 | `correlation`      | "exact_prompt"                                                                                                    |
 | `maxActions`       | macOS: 32; Linux: 24                                                                                              |
 | `stallTimeout`     | 120000                                                                                                            |
+| `promptWhitespace` | "exact"                                                                                                           |
 | `computerUseModel` | macOS: models.computerUse (mst.config.json), else MST_COWORK_CUA_MODEL, else claude-sonnet-4-6; Linux: no planner |
 
 #### `claude-code` options
@@ -911,6 +921,7 @@ Options and their defaults follow. `timeout` is in milliseconds. Required option
 | `correlation`      | "exact_prompt"                                                                                                    |
 | `maxActions`       | macOS: 32; Linux: 24                                                                                              |
 | `stallTimeout`     | 120000                                                                                                            |
+| `promptWhitespace` | "exact"                                                                                                           |
 | `computerUseModel` | macOS: models.computerUse (mst.config.json), else MST_COWORK_CUA_MODEL, else claude-sonnet-4-6; Linux: no planner |
 
 #### `codex-cli` options

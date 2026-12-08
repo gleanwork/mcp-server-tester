@@ -28,10 +28,16 @@ import {
   DriverFailure,
   INPUT_LIMIT,
   available,
+  matchesPrompt,
   unique,
   type ChatgptLinuxDesktop,
   type ChatgptNode,
 } from './linuxDriver.js';
+import {
+  lineEdgeText,
+  renderedTextKey,
+  type ChatgptPromptWhitespace,
+} from './promptText.js';
 
 const APP_NAMES = new Set(['chatgpt', 'codex', 'codex-launcher']);
 const MAX_APPS = 128;
@@ -43,6 +49,7 @@ const EDITOR_ROLES = new Set([
   'paragraph',
 ]);
 const STATIC_ROLES = new Set(['static', 'static text']);
+const BLANK_PARAGRAPH = '\n';
 const XDOTOOL = '/usr/bin/xdotool';
 const TEXT_NODE_LIMIT = 256;
 const TEXT_DEPTH_LIMIT = 16;
@@ -90,6 +97,8 @@ export interface AtspiChatgptOptions {
   connect?: () => Duplex;
   /** Tests: the mouse helper in place of /usr/bin/xdotool. */
   xdotool?: string;
+  /** `clientOptions.promptWhitespace`; default `exact`. */
+  promptWhitespace?: ChatgptPromptWhitespace;
 }
 
 export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode> {
@@ -100,6 +109,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
   private readonly now: () => number;
   private readonly connect: (() => Duplex) | undefined;
   private readonly xdotool: string;
+  private readonly promptWhitespace: ChatgptPromptWhitespace;
   private openUsed = false;
 
   constructor(options: AtspiChatgptOptions) {
@@ -110,6 +120,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     this.now = options.now ?? Date.now;
     this.connect = options.connect;
     this.xdotool = options.xdotool ?? XDOTOOL;
+    this.promptWhitespace = options.promptWhitespace ?? 'exact';
   }
 
   /** Milliseconds left, at most `cap`. */
@@ -235,19 +246,59 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
     if (!accepted) throw new DriverFailure('action_acknowledgement_uncertain');
   }
 
-  /**
-   * The composer's exact text. Prefers public Hypertext references. The
-   * structural fallback follows only a single direct child of a whole-marker
-   * owned composer node. Bounds both source reads and expanded output; never
-   * exports UI content.
-   */
+  /** Text projection: explicit adjacent paragraph boundaries use one LF. */
   async text(control: AtspiChatgptNode, limit?: number): Promise<string> {
+    return (await this.readComposer(control, limit)).text;
+  }
+
+  async matchesPrompt(
+    control: AtspiChatgptNode,
+    prompt: string
+  ): Promise<boolean> {
+    const { text, paragraphs, lines, softText } =
+      await this.readComposer(control);
+    // Exact plain-line evidence reproduces every LF; nothing is normalized.
+    if (lines !== undefined && lines === prompt) return true;
+    if (matchesPrompt(text, prompt, paragraphs)) return true;
+    if (this.promptWhitespace === 'exact') return false;
+    // Opt-in: the editor parsed the prompt as Markdown, keeping every other
+    // character and line in order but not line-edge spaces or blank lines.
+    const key = lineEdgeText(prompt);
+    if (key !== '' && lineEdgeText(softText ?? text) === key) return true;
+    if (this.promptWhitespace !== 'renderedText') return false;
+    // Opt-in: the editor rendered the Markdown (list markers, headings, code,
+    // emphasis, escapes); its text keeps every letter and digit in order.
+    // The key drops U+FFFC, so a readback with an object MST couldn't read
+    // (part of the draft unseen) must not match.
+    if (text.includes('\ufffc')) return false;
+    const rendered = renderedTextKey(prompt);
+    return rendered !== '' && renderedTextKey(text) === rendered;
+  }
+
+  /**
+   * Prefers public Hypertext references. Only an entry made entirely of
+   * explicitly linked plain paragraphs supplies paragraph-boundary evidence.
+   * The structural fallback still follows only a single owned direct child.
+   * Bounds both source reads and expanded output; never exports UI content.
+   */
+  private async readComposer(
+    control: AtspiChatgptNode,
+    limit?: number
+  ): Promise<{
+    text: string;
+    paragraphs?: readonly string[];
+    lines?: string;
+    softText?: string;
+  }> {
     const byteLimit =
       limit === undefined ? INPUT_LIMIT : Math.min(limit, INPUT_LIMIT);
     let nodesRead = 0;
     let bytesRead = 0;
     let outputBytes = 0;
     const fragments: string[] = [];
+    let paragraphs: string[] | undefined;
+    let lines: string | undefined;
+    let softText: string | undefined;
     const unavailable = () => new DriverFailure('composer_text_unavailable');
 
     const append = (value: string) => {
@@ -289,7 +340,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
       ancestors: readonly string[],
       owned = false,
       isStatic = false
-    ): Promise<void> => {
+    ): Promise<string | undefined> => {
       this.remaining();
       if (
         ancestors.length >= TEXT_DEPTH_LIMIT ||
@@ -335,8 +386,24 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         throw unavailable();
       const value = await this.bus.text(ref, 0, count);
       const characters = [...value];
-      if (characters.length !== count) throw unavailable();
+      if (characters.length !== count || hasLoneSurrogate(value))
+        throw unavailable();
       read(value);
+      // A paragraph's own text, for the entry collector only. Linux exposes the
+      // blank line of `A\n\nB` as a paragraph whose whole text is one LF, and a
+      // Markdown paragraph's soft line breaks as LFs inside its text. An empty
+      // paragraph is no evidence of a boundary: a draft with one (a common
+      // contenteditable shape) keeps its flat readback, as on main.
+      const plain =
+        role === 'paragraph' && value !== '' && !/[\r\ufffc]/u.test(value)
+          ? value
+          : undefined;
+      const collectParagraphs =
+        ancestors.length === 0 &&
+        role === 'entry' &&
+        /^\ufffc{2,}$/u.test(value);
+      const parts: string[] = [];
+      const targets = new Set<string>();
       if (!hasInterface(interfaces, 'Hypertext')) {
         if (
           value === '\ufffc' &&
@@ -344,7 +411,7 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         )
           return;
         append(value);
-        return;
+        return plain;
       }
       let start = 0;
       for (let offset = 0; offset < characters.length; offset++) {
@@ -363,18 +430,66 @@ export class AtspiChatgptDesktop implements ChatgptLinuxDesktop<AtspiChatgptNode
         append(characters.slice(start, offset).join(''));
         const hyperlink = await this.bus.link(ref, link);
         if ((await this.bus.anchorCount(hyperlink)) !== 1) throw unavailable();
-        await expand(await this.bus.linkObject(hyperlink, 0), [
-          ...ancestors,
-          atspiId(ref),
-        ]);
+        const target = await this.bus.linkObject(hyperlink, 0);
+        const paragraph = await expand(target, [...ancestors, atspiId(ref)]);
+        if (collectParagraphs && paragraph !== undefined) {
+          parts.push(paragraph);
+          targets.add(atspiId(target));
+        }
         start = offset + 1;
       }
       append(characters.slice(start).join(''));
+      const linked =
+        collectParagraphs &&
+        parts.length === characters.length &&
+        targets.size === parts.length;
+      if (linked) {
+        // Line-edge evidence only: paragraphs in order, one LF apart.
+        const soft = parts.join('\n');
+        if (bytes(soft) <= byteLimit) softText = soft;
+      }
+      const linkedPlain =
+        linked &&
+        parts.every((part) => part === BLANK_PARAGRAPH || !part.includes('\n'));
+      // An empty paragraph is not the observed blank-line form.
+      if (linkedPlain && parts.every((part) => part !== '')) {
+        // Linux exposes an unmarked plain prompt one line per paragraph, with
+        // each blank line as a one-LF paragraph (also at either end). Joining
+        // lines with LF reproduces that prompt exactly, leading spaces and tabs
+        // included; the caller still requires byte equality.
+        const exact = parts
+          .map((part) => (part === BLANK_PARAGRAPH ? '' : part))
+          .join('\n');
+        if (bytes(exact) <= byteLimit) lines = exact;
+      }
+      const blankSeparatorsValid = parts.every(
+        (part, index) =>
+          part !== BLANK_PARAGRAPH ||
+          (index > 0 &&
+            index < parts.length - 1 &&
+            parts[index - 1] !== BLANK_PARAGRAPH &&
+            parts[index + 1] !== BLANK_PARAGRAPH)
+      );
+      if (linkedPlain && blankSeparatorsValid) {
+        // Reuse the one bounded expansion. Only verified distinct plain targets
+        // add separators; all other shapes keep their strict flat projection.
+        // A blank paragraph between two plain paragraphs is that boundary's
+        // second LF, not content.
+        const content = parts.filter((part) => part !== BLANK_PARAGRAPH);
+        append('\n'.repeat(content.length - 1));
+        paragraphs = content;
+      }
+      return plain;
     };
 
     try {
       await expand(control.ref, [], true);
-      return fragments.join('');
+      return {
+        text: paragraphs ? paragraphs.join('\n') : fragments.join(''),
+        ...(paragraphs ? { paragraphs } : {}),
+        ...(lines !== undefined ? { lines } : {}),
+        ...(softText !== undefined ? { softText } : {}),
+      };
     } catch (error) {
       if (error instanceof DriverFailure) throw error;
       // Native errors can carry private text. Never propagate them.

@@ -323,6 +323,7 @@ describe('mst clients', () => {
         'correlation',
         'maxActions',
         'stallTimeout',
+        'promptWhitespace',
         'computerUseModel',
         'rolloutTrace',
       ],
@@ -337,6 +338,7 @@ describe('mst clients', () => {
         'correlation',
         'maxActions',
         'stallTimeout',
+        'promptWhitespace',
         'computerUseModel',
       ],
     };

@@ -58,19 +58,26 @@ async function main(): Promise<void> {
           default: String(NATIVE_MAX_ACTIONS.default),
         },
         'open-fd': { type: 'string' },
+        'prompt-whitespace': { type: 'string', default: 'exact' },
         help: { type: 'boolean' },
       },
     });
     if (values.help) {
       process.stdout.write(
-        'Linux ChatGPT: --mode <prepare|submit> --timeout-ms <ms> --max-actions <count> [--open-fd <fd>]\n'
+        'Linux ChatGPT: --mode <prepare|submit> --timeout-ms <ms> --max-actions <count> [--open-fd <fd>] [--prompt-whitespace <exact|lineEdges>]\n'
       );
       return;
     }
     const mode = values.mode;
     const timeout = integer(values['timeout-ms']);
     const maxActions = integer(values['max-actions']);
-    if (mode !== 'prepare' && mode !== 'submit')
+    const promptWhitespace = values['prompt-whitespace'];
+    if (
+      (mode !== 'prepare' && mode !== 'submit') ||
+      (promptWhitespace !== 'exact' &&
+        promptWhitespace !== 'lineEdges' &&
+        promptWhitespace !== 'renderedText')
+    )
       throw new DriverFailure('invalid_input');
     if (
       timeout === undefined ||
@@ -88,6 +95,7 @@ async function main(): Promise<void> {
         bus,
         deadlineAt,
         openFd: integer(values['open-fd']),
+        promptWhitespace,
       }),
       timeout,
       maxActions

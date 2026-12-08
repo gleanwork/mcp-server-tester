@@ -329,6 +329,23 @@ describe('Linux ChatGPT runtime adapter', () => {
       expect(argv[argv.indexOf('--max-actions') + 1]).toBe(budget);
     }
   );
+  it.each([
+    [undefined, 'exact'],
+    ['exact', 'exact'],
+    ['lineEdges', 'lineEdges'],
+    ['renderedText', 'renderedText'],
+    ['other', 'exact'],
+  ])(
+    'gives the native automation promptWhitespace %s as %s',
+    async (promptWhitespace, mode) => {
+      await helper();
+      if (promptWhitespace !== undefined)
+        config.options!.promptWhitespace = promptWhitespace;
+      await run('submit', 'q');
+      const { argv } = await record<{ argv: string[] }>();
+      expect(argv[argv.indexOf('--prompt-whitespace') + 1]).toBe(mode);
+    }
+  );
   it('rejects maxActions above the native budget before the automation starts', async () => {
     await helper();
     config.options!.maxActions = 65;

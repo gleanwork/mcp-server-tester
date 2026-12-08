@@ -420,10 +420,10 @@ Preparation never supplies an evaluation query or activates Send.
 Submission re-verifies the prepared surface and asks MST to hand off the original
 prompt unchanged, including all Unicode and whitespace. It opens that draft
 once and requires matching composer Text **before and after** any optional mode
-correction. A match is only `text == prompt` or `text == prompt + '\n'`: the one
-additional native terminal LF is a bounded representation, not a query edit.
-This is the same allowance as native `exact_prompt` correlation. Two or more
-additional LFs, changed prefixes or suffixes, and trimmed spaces do not match.
+correction. Flat-text matching accepts `text == prompt` or `text == prompt + '\n'`:
+the one additional native terminal LF is a bounded representation, not a query
+edit. Explicit plain-paragraph evidence has the additional bounded rule below.
+Changed prefixes or suffixes and trimmed spaces do not match.
 If the deep link changed mode, MST permits one fixed Switch mode menu selection
 back to the requested surface. The draft must still match after that selection.
 There is no trimming, newline cleanup, other normalization, reopen, rewrite,
@@ -460,12 +460,68 @@ exceeded budgets fail closed. Each read permits at most 256 node visits, 16 leve
 including the root, and 2 MiB of cumulative source UTF-8 bytes (including object
 characters and static leaf content) and expanded output, within the driver deadline.
 
+An entry whose Text consists entirely of two or more U+FFFC markers can expose
+ordered plain paragraphs through those markers' explicit Hypertext links. Each
+link must have one anchor and a distinct paragraph target, whose Text contains
+no object characters or line feeds. Readback projects each observed boundary as
+one LF. Both pre-Send checks also retain the paragraph structure: an observed
+boundary may represent exactly one or two original input LFs, as seen in the
+Linux editor. Linux can also expose the blank line of `A\n\nB` as its own
+linked paragraph whose whole Text is one LF. That marker counts only as the
+second LF of a boundary between two plain paragraphs; it is rejected at the
+start or end, when repeated, or with any other content. Paragraph contents,
+including spaces, must still match exactly.
+This rule does not use direct-child order or change the deep-link prompt.
+Native matching recognizes the same observed plain-paragraph serialization.
+Lists, indentation, rich blocks, empty paragraphs,
+three-or-more-LF separators, and leading or trailing LFs are not accepted by
+structural paragraph matching.
+
+Linux also exposes an unmarked plain prompt as exact lines: one linked plain
+paragraph per line, and one one-LF paragraph per blank line, including at either
+end. When every linked target has one of these forms, joining them with LF must
+reproduce the prompt byte for byte. That covers leading spaces, tabs, and runs of
+blank lines without any normalization. Empty paragraphs and any other
+role or content give no line evidence.
+
+A prompt the Linux editor parses as Markdown (for example, one with a URL) is
+not reproduced exactly: each line loses its leading and trailing spaces and
+tabs, blank lines disappear, and the app stores the paragraphs one LF apart.
+Every other character and the order of the lines are kept. By default MST
+refuses to send such a draft. To accept it, set the Linux-only, opt-in option:
+
+```json
+{ "client": "chatgpt", "clientOptions": { "promptWhitespace": "lineEdges" } }
+```
+
+With `lineEdges`, the composer readback (each linked paragraph, soft line breaks
+included, one LF apart) and the native user message must equal the prompt once
+all three are compared line by line without line-edge spaces and tabs and
+without blank lines. Any other difference, including a changed inner space,
+character, or line order, still blocks Send or the native match. The prompt
+handed to the app is unchanged; telemetry records the native match as
+`native_whitespace_normalized`. macOS rejects the option.
+
+`"promptWhitespace": "renderedText"` includes `lineEdges` and also accepts the
+editor's rendering of a Markdown prompt. The Linux editor renders list markers as
+`• ` or `1. ` text, and drops heading, code, emphasis, and escape syntax. Then
+the composer readback and the native user message must keep exactly the
+prompt's letters and digits (Unicode L and N, after NFC), in order. Before that
+comparison, the native message's self-labelled `http(s)`/`mailto:` link
+destinations and numeric character references are removed, and code-fence info
+strings are removed from both the native message and the prompt (the app
+fences an indented code block and names a language of its own choosing). Punctuation and
+whitespace are not compared, so prefer `lineEdges` unless a dataset has
+Markdown lists, headings, or inline code. A lost, added, or reordered letter or
+digit (including an ordered list's renumbering, a link whose label differs from
+its destination, or a named entity) still blocks Send or the native match.
+Telemetry records such a native match as `native_markdown_rendered`.
+
 All other literal text is unchanged, including whitespace, line feeds, and
-unresolved U+FFFC. No paragraph separators are invented: missing reported
-separators cause the comparison to fail if the prompt contains them. Send stays
-blocked until the expanded text equals the unchanged prompt or that prompt plus
-one terminal LF, and exactly one enabled Send control exists. The one exception is
-inline code: the composer shows `` `x` `` as a code span, so its accessible text
+unresolved U+FFFC. Without explicit paragraph evidence, missing separators still
+fail the comparison. Send stays blocked until one of these bounded readback
+checks succeeds and exactly one enabled Send control exists. Inline code has
+one additional rendering allowance: the composer shows `` `x` `` as a code span, so its accessible text
 omits those two backticks. A draft that equals the prompt with every single-backtick
 span (no backticks or line feeds inside, not part of a longer backtick run) shown
 without its backticks also matches. The sent message is still matched with the
@@ -516,10 +572,37 @@ after a successful UI receipt.
 The existing strict native transcript contract is shared across both platforms:
 unchanged `exact_prompt` matching (only exact text or one additional native
 terminal LF, reported as `native_terminal_lf`; on Linux only, Markdown
-punctuation backslash-escaped by the app, reported as
-`native_markdown_escaped`), a fresh session and turn for each
-query, and complete native final-answer/model/effort evidence. UI text is never
-treated as an answer.
+punctuation backslash-escaped by the app, self-labelled HTTP(S) links, the exact
+line-final space entity `&#x20;`, and the plain-paragraph serialization described
+above, reported as `native_markdown_escaped`), a fresh session and turn for each
+query, and complete native final-answer/model/effort evidence. For example,
+Linux may store `https://example.test/docs` as
+`[https://example.test/docs](https://example.test/docs)`. The label and destination
+must equal the submitted URL exactly after the supported Markdown unescaping.
+In the destination only, Linux may also store `&` as `\&`; that escape is not
+accepted in labels or ordinary text. Changed labels or destinations, malformed links, and arbitrary whitespace edits
+do not match. In the supported plain-paragraph subset, either one or two original
+LFs may be serialized as one LF. Line-final `&#x20;` preserves an actual space,
+and a line's first leading space or tab is stored as `&#x20;` or `&#x9;`;
+matching never trims that space or decodes arbitrary HTML entities. The new
+serialization allowances are refused in fenced or multi-line code,
+indented/list/quote containers, and unescaped raw HTML (including comments);
+`\<` is decoded like the other escapes. One-line inline code spans are kept
+verbatim: links and escapes outside them may differ, and the whitespace
+allowances stay off while code is present. Self-labelled-link decoding also refuses
+images, titles, and nested links, and any link syntax left after decoding
+(`](`, `][`, `![`, or a `[label]:` definition). Literal bracketed text, which
+the app stores unescaped (for example `[9:45 AM]` or `[note] (x)`), may sit
+beside or around a decoded link. Bare email addresses are decoded the same way
+from `[a@b.example](mailto:a@b.example)`; a `mailto:` query or a different
+address is refused. Existing exact and backslash-escaped matches
+remain unchanged. With `promptWhitespace: "lineEdges"` only, a native message
+that differs from the prompt solely in line-edge spaces and tabs or blank lines,
+after those serializations, is `native_whitespace_normalized`. With
+`promptWhitespace: "renderedText"` only, a native message that keeps the
+prompt's letters and digits in order, as described above, is
+`native_markdown_rendered`. Neither relaxes unique-session or bound-turn checks.
+UI text is never treated as an answer.
 Explicit `prompt_marker` correlation remains opt-in.
 
 If a truncated JSONL record is followed by an unfinished native replacement with

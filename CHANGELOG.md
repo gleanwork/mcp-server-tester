@@ -3,6 +3,22 @@
 
 
 
+
+## v2.0.0-rc.6 (2026-12-03)
+
+#### :bug: Bug Fix
+* [#639](https://github.com/gleanwork/mcp-server-tester/pull/639) fix(runners): run a shard's never-sent trials once more on a new machine ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#640](https://github.com/gleanwork/mcp-server-tester/pull/640) fix(evals): resolve unnamed AT-SPI actions by index ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#638](https://github.com/gleanwork/mcp-server-tester/pull/638) fix(cowork): retry a Docker shard whose desktop never came back, only when no trial was sent ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#637](https://github.com/gleanwork/mcp-server-tester/pull/637) fix(cowork): restart owned Linux desktops after retained drafts ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+
+#### :house: Internal
+* [#635](https://github.com/gleanwork/mcp-server-tester/pull/635) chore(deps): bump Codex SDK to 0.172.0 ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+
+#### Committers: 2
+- Nikhil Pitta ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+- [@haowei-zhang-glean](https://github.com/haowei-zhang-glean)
+
 ## v2.0.0-rc.5 (2026-11-30)
 
 #### :boom: Breaking Change

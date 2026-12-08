@@ -158,6 +158,16 @@ const schemaOf = (product: DesktopProduct) =>
           "Milliseconds a bound turn's native transcript may stay silent before MST fails it as stalled (retryable). The transcript records an item only when it completes, so raise this when the model may spend longer on one item, such as a long final answer."
         )
         .meta({ 'x-defaultDescription': `${CHATGPT_STALL_MS}` }),
+      /**
+       * How exactly Linux must reproduce the prompt (`ChatgptPromptWhitespace`).
+       * `lineEdges` is opt-in and Linux only: it is checked on the trial's OS.
+       */
+      promptWhitespace: z
+        .enum(['exact', 'lineEdges', 'renderedText'])
+        .default('exact')
+        .describe(
+          "Linux only. `exact` requires the composer and native transcript to reproduce the prompt, allowing only the observed serializations. `lineEdges` also accepts lines that differ only in leading or trailing spaces and tabs, or in blank lines: what the Linux editor does to a prompt it parses as Markdown. `renderedText` also accepts the editor's rendering of a Markdown prompt (lists, headings, code, emphasis, escapes) when it keeps every letter and digit in order; the native match is then `native_markdown_rendered`."
+        ),
       /** Gone: the action budget is `maxActions`. */
       nativeMaxActions: z
         .never({ message: maxActionsRenamed('nativeMaxActions') })
@@ -201,6 +211,7 @@ export function chatgptOptionIssues(
     computerUseModel?: unknown;
     maxActions?: unknown;
     plugins?: readonly unknown[];
+    promptWhitespace?: unknown;
   },
   os: NodeJS.Platform
 ): string[] {
@@ -227,6 +238,14 @@ export function chatgptOptionIssues(
   if (os !== 'linux' && options.plugins?.length)
     issues.push(
       `plugins install into the fresh profile ChatGPT runs on Linux, and this trial runs on ${on}, which runs the installed app.`
+    );
+  if (
+    os !== 'linux' &&
+    (options.promptWhitespace === 'lineEdges' ||
+      options.promptWhitespace === 'renderedText')
+  )
+    issues.push(
+      `promptWhitespace "${options.promptWhitespace}" matches what the Linux editor does to a Markdown prompt, and this trial runs on ${on}.`
     );
   return issues;
 }
@@ -341,6 +360,7 @@ function desktopAdapter(
         ...(config.stallTimeout !== undefined
           ? { stallTimeout: config.stallTimeout }
           : {}),
+        promptWhitespace: config.promptWhitespace,
         // Linux launches the app in the environment it is given.
         ...(platform.os === 'linux' ? { desktopEnvironment: environment } : {}),
         computerUseEnvironment: environment,
