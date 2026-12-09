@@ -22,6 +22,7 @@ import { prepareClientBatch } from './prepareClientBatch.js';
 import {
   CoworkApprovalRequiredError,
   CoworkHitlError,
+  CoworkSetupMismatchError,
   CoworkUserQuestionError,
 } from './cowork/interaction.js';
 import { toCoworkServers } from './coworkSetup/config.js';
@@ -1420,6 +1421,35 @@ describe('V2 Cowork client', () => {
     ]);
     expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
   });
+  it.each([
+    {
+      error: new CoworkSetupMismatchError(
+        'Cloud connector configuration mismatch: 0 unexpected tools, 2 missing tools.'
+      ),
+      ending: { kind: 'infrastructure', broke: 'setup', retryable: false },
+    },
+    {
+      error: new Error('Cloud requested 1 tool approvals.'),
+      ending: undefined,
+    },
+  ])(
+    'ends a task without its prepared connectors as setup infrastructure, not a trial ($error.message)',
+    async ({ error, ending }) => {
+      const batch = requests().slice(0, 1);
+      const desktop = createCoworkClient({
+        dataDirectory: () => '/desktop/setup',
+        prepare: vi.fn().mockResolvedValue({ dispose: mocks.dispose }),
+        recover: vi.fn(),
+        submit: mocks.submit,
+        handleHitl: mocks.hitl,
+        validateTranscript: vi.fn().mockRejectedValue(error),
+      });
+      const [result] = await collectClientBatch(desktop, batch, context);
+      expect(result!.error).toContain(error.message);
+      if (ending) expect(result!.ending).toMatchObject(ending);
+      else expect(result!.ending?.kind ?? 'trial').toBe('trial');
+    }
+  );
   it('binds inference and planner models separately and verifies native evidence', async () => {
     const batch = requests().map((r) => ({
       ...r,
@@ -2001,9 +2031,10 @@ describe('V2 Cowork client', () => {
     });
 
     it('redacts a referenced stdio credential in submission failures', async () => {
-      mocks.submit.mockRejectedValueOnce(
-        new Error('adapter rejected good-token')
-      );
+      // Its retry fails the same way.
+      mocks.submit
+        .mockRejectedValueOnce(new Error('adapter rejected good-token'))
+        .mockRejectedValueOnce(new Error('adapter rejected good-token'));
       const results = await collectClientBatch(
         COWORK_CLIENT,
         batch(),
@@ -2018,13 +2049,21 @@ describe('V2 Cowork client', () => {
         retryable: true,
         reason: 'adapter rejected [REDACTED]',
       });
-      expect(mocks.reset).toHaveBeenCalledOnce();
+      // Before its retry, and before the next case.
+      expect(mocks.reset).toHaveBeenCalledTimes(2);
       expect(results[1]!.error).toBeUndefined();
       expect(JSON.stringify(results)).not.toContain('good-token');
       expect(mocks.dispose).toHaveBeenCalledOnce();
     });
 
     it('ends a submission as Computer Use typed its stop (ADR 0010)', async () => {
+      const deadline = () =>
+        new ComputerUseDriverError(
+          'Computer Use submit failed: deadline reached before completion; not retrying',
+          undefined,
+          { code: undefined, aborted: true }
+        );
+      // The second case's deadline recurs on its retry.
       mocks.submit
         .mockRejectedValueOnce(
           new ComputerUseDriverError(
@@ -2033,13 +2072,8 @@ describe('V2 Cowork client', () => {
             { code: 'permissions_required', aborted: false }
           )
         )
-        .mockRejectedValueOnce(
-          new ComputerUseDriverError(
-            'Computer Use submit failed: deadline reached before completion; not retrying',
-            undefined,
-            { code: undefined, aborted: true }
-          )
-        );
+        .mockRejectedValueOnce(deadline())
+        .mockRejectedValueOnce(deadline());
       const results = await collectClientBatch(
         COWORK_CLIENT,
         batch(),
@@ -2289,6 +2323,8 @@ describe('V2 Cowork client', () => {
     async ({ error, broke }) => {
       mocks.hitl.mockRejectedValueOnce(error);
       timesOut({ name: 'update', arguments: {} });
+      // This attempt's ending is under test: no reset, so no retry.
+      mocks.reset.mockRejectedValueOnce(new Error('cowork_not_ready'));
       const [result] = await collectClientBatch(
         COWORK_CLIENT,
         [requests()[0]!],
@@ -2319,20 +2355,22 @@ describe('V2 Cowork client', () => {
       expect(result!.ending).toBeUndefined();
     }
   );
-  it('never resubmits or runs HITL for a missing or ambiguous native binding; resets and runs the next case', async () => {
+  it('retries a missing or ambiguous native binding once after a reset, never reading the unbound attempt', async () => {
     mocks.bind.mockRejectedValueOnce(
       new Error('Ambiguous exact prompt sessions')
     );
     const result = await collectClientBatch(COWORK_CLIENT, requests(), context);
     expect(mocks.submit.mock.calls.map((call) => call[0] as string)).toEqual([
       'query one',
+      'query one',
       'query two',
     ]);
     expect(mocks.reset).toHaveBeenCalledOnce();
     expect(mocks.hitl).not.toHaveBeenCalled();
-    // Only the next case's transcript is read; the unbound one is never inspected.
-    expect(mocks.transcript).toHaveBeenCalledOnce();
-    expect(result[0]!.error).toContain('Ambiguous');
+    // The retry's and the next case's transcripts; the unbound one is never read.
+    expect(mocks.transcript).toHaveBeenCalledTimes(2);
+    expect(result[0]!.error).toBeUndefined();
+    expect(result[0]!.telemetry?.retriedAfter).toContain('Ambiguous');
     expect(result[1]!.error).toBeUndefined();
   });
   it.each(['binding', 'transcript'] as const)(
@@ -2349,8 +2387,9 @@ describe('V2 Cowork client', () => {
           ? 'No matching Claude session found'
           : 'Timed out waiting for Claude session local_1 to complete'
       );
-      if (stage === 'binding') mocks.bind.mockRejectedValueOnce(error);
-      else mocks.transcript.mockRejectedValueOnce(error);
+      // Its retry fails the same way.
+      const failing = stage === 'binding' ? mocks.bind : mocks.transcript;
+      failing.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
       const [result] = await collectClientBatch(
         COWORK_CLIENT,
         [requests()[0]!],
@@ -2367,7 +2406,7 @@ describe('V2 Cowork client', () => {
       });
       expect(JSON.stringify(result)).not.toContain('test-secret-token');
       expect(JSON.stringify(result)).not.toContain('test-secret-key');
-      expect(mocks.submit).toHaveBeenCalledOnce();
+      expect(mocks.submit).toHaveBeenCalledTimes(2);
     }
   );
 
@@ -2391,7 +2430,8 @@ describe('V2 Cowork client', () => {
     ],
     [new Error('Cowork model mismatch: requested a, observed b.'), undefined],
   ])('types a failed collection: %s', async (error, expected) => {
-    mocks.transcript.mockRejectedValueOnce(error);
+    // A retryable one recurs on its retry.
+    mocks.transcript.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
     const [result] = await collectClientBatch(
       COWORK_CLIENT,
       requests(),
@@ -2431,23 +2471,25 @@ describe('V2 Cowork client', () => {
       handleHitl: mocks.hitl,
     });
     const batch = [...requests(), { ...requests()[0]!, caseId: 'three' }];
-    mocks.submit.mockRejectedValueOnce(new Error('uncertain submit'));
+    mocks.submit
+      .mockRejectedValueOnce(new Error('uncertain submit'))
+      .mockRejectedValueOnce(new Error('uncertain submit'));
     mocks.transcript.mockRejectedValueOnce(
       new Error('native transcript timeout')
     );
     const result = await collectClientBatch(client, batch, context);
-    // Case 1 fails at submit, case 2 at its transcript; each is reset before the next case.
+    // Case 1 fails at submit and again on its retry; case 2 at its
+    // transcript, a trial's own failure, not retried. Each is reset first.
     expect(result.map((r) => r.error)).toEqual([
       'uncertain submit',
       'native transcript timeout',
       undefined,
     ]);
-    expect(mocks.submit).toHaveBeenCalledTimes(3);
-    expect(reset).toHaveBeenCalledTimes(2);
+    expect(reset).toHaveBeenCalledTimes(3);
     expect(reset.mock.calls[0]![0]).not.toHaveProperty('maxActions');
-    // The failed case is never resent: one submit per case, in order.
+    // Only the app's failure is resent, once.
     expect(mocks.submit.mock.calls.map((call) => call[0] as string)).toEqual(
-      batch.map((r) => r.input.prompt)
+      [batch[0]!, ...batch].map((r) => r.input.prompt)
     );
     expect(mocks.dispose).toHaveBeenCalledOnce();
   });
@@ -2474,11 +2516,14 @@ describe('V2 Cowork client', () => {
       submit: mocks.submit,
       handleHitl: mocks.hitl,
     });
-    mocks.submit.mockRejectedValueOnce(new Error('uncertain submit'));
+    mocks.submit
+      .mockRejectedValueOnce(new Error('uncertain submit'))
+      .mockRejectedValueOnce(new Error('uncertain submit'));
     const result = await collectClientBatch(client, requests(), context);
     expect(result.map((r) => r.error)).toEqual(['uncertain submit', undefined]);
-    // The failed case: the diagnosis, taken before the reset, is its artifacts.
-    expect(order).toEqual(['diagnose', 'reset']);
+    // The failed case: its retry's diagnosis, taken before the reset, is its
+    // artifacts. The retried attempt is reset without one.
+    expect(order).toEqual(['reset', 'diagnose', 'reset']);
     expect(diagnose.mock.calls[0]![0].dataDir).toBe('/prepared/session');
     expect(result[0]!.artifacts).toMatchObject({
       include: ['**'],
@@ -2506,7 +2551,9 @@ describe('V2 Cowork client', () => {
       submit: mocks.submit,
       handleHitl: mocks.hitl,
     });
-    mocks.submit.mockRejectedValueOnce(new Error('uncertain submit'));
+    mocks.submit
+      .mockRejectedValueOnce(new Error('uncertain submit'))
+      .mockRejectedValueOnce(new Error('uncertain submit'));
     const result = await collectClientBatch(client, requests(), context);
     expect(result[0]).toMatchObject({ error: 'uncertain submit' });
     expect(result[0]).not.toHaveProperty('artifacts');
@@ -2661,28 +2708,30 @@ describe('V2 Cowork client', () => {
       handleHitl: mocks.hitl,
     });
     const original = mocks.transcript.getMockImplementation()!;
-    mocks.transcript.mockImplementationOnce(
-      async (options: { sessionPath: string }) => {
-        const transcript = (await original(options)) as ClaudeTranscript;
-        return {
-          ...transcript,
-          toolCalls: [
-            ...transcript.toolCalls,
-            // Cowork's own sandbox shell, while its VM's startup had failed.
-            {
-              name: 'bash',
-              rawName: 'mcp__workspace__bash',
-              source: 'mcp',
-              server: 'workspace',
-              arguments: { command: 'ls' },
-              output:
-                'Workspace unavailable. The isolated Linux environment failed to start (request req-2 (installSdk) timed out after 30s). You can still use file tools directly.',
-              isError: true,
-            },
-          ],
-        } as ClaudeTranscript;
-      }
-    );
+    // Its retry finds the workspace down too.
+    const workspaceDown = async (options: { sessionPath: string }) => {
+      const transcript = (await original(options)) as ClaudeTranscript;
+      return {
+        ...transcript,
+        toolCalls: [
+          ...transcript.toolCalls,
+          // Cowork's own sandbox shell, while its VM's startup had failed.
+          {
+            name: 'bash',
+            rawName: 'mcp__workspace__bash',
+            source: 'mcp',
+            server: 'workspace',
+            arguments: { command: 'ls' },
+            output:
+              'Workspace unavailable. The isolated Linux environment failed to start (request req-2 (installSdk) timed out after 30s). You can still use file tools directly.',
+            isError: true,
+          },
+        ],
+      } as ClaudeTranscript;
+    };
+    mocks.transcript
+      .mockImplementationOnce(workspaceDown)
+      .mockImplementationOnce(workspaceDown);
     const result = await collectClientBatch(client, requests(), context);
     expect(result[0]!.error).toBe(
       "Cowork's workspace was unavailable: request req-2 (installSdk) timed out after 30s"
@@ -2700,7 +2749,8 @@ describe('V2 Cowork client', () => {
       'bash',
     ]);
     // A fresh task before the next case, which is unaffected.
-    expect(reset).toHaveBeenCalledOnce();
+    // Before its retry and before the next case.
+    expect(reset).toHaveBeenCalledTimes(2);
     expect(result[1]!.error).toBeUndefined();
     expect(result[1]!.diagnostics?.failureKind).toBeUndefined();
   });
@@ -2721,15 +2771,18 @@ describe('V2 Cowork client', () => {
     expect(result[1]!.error).toContain('cowork_not_ready');
     expect(mocks.dispose).toHaveBeenCalledOnce();
   });
-  it('never retries an ambiguous submit; resets and runs the next case', async () => {
+  it('retries an ambiguous submit once after a reset, then runs the next case', async () => {
     mocks.submit.mockRejectedValueOnce(new Error('uncertain test-secret-key'));
     const result = await collectClientBatch(COWORK_CLIENT, requests(), context);
     expect(mocks.submit.mock.calls.map((call) => call[0] as string)).toEqual([
       'query one',
+      'query one',
       'query two',
     ]);
     expect(mocks.reset).toHaveBeenCalledOnce();
-    expect(result[0]!.error).toContain('[REDACTED]');
+    expect(result[0]!.error).toBeUndefined();
+    expect(result[0]!.telemetry?.retriedAfter).toBe('uncertain [REDACTED]');
+    expect(JSON.stringify(result)).not.toContain('test-secret-key');
     expect(result[1]!.error).toBeUndefined();
     expect(mocks.dispose).toHaveBeenCalledOnce();
   });
@@ -2750,7 +2803,9 @@ describe('V2 Cowork client', () => {
     expect(mocks.dispose).toHaveBeenCalledOnce();
   });
   it('disposes the session when workspace setup fails after MCP preflight', async () => {
-    mocks.submit.mockRejectedValueOnce(new Error('Not enough disk space'));
+    mocks.submit
+      .mockRejectedValueOnce(new Error('Not enough disk space'))
+      .mockRejectedValueOnce(new Error('Not enough disk space'));
     const result = await collectClientBatch(
       COWORK_CLIENT,
       requests().slice(0, 1),
@@ -2758,7 +2813,7 @@ describe('V2 Cowork client', () => {
     );
     expect(mocks.readiness).toHaveBeenCalledOnce();
     expect(result[0]!.error).toBe('Not enough disk space');
-    expect(mocks.submit).toHaveBeenCalledOnce();
+    expect(mocks.submit).toHaveBeenCalledTimes(2);
     expect(mocks.hitl).not.toHaveBeenCalled();
     expect(mocks.transcript).not.toHaveBeenCalled();
     expect(mocks.dispose).toHaveBeenCalledOnce();
@@ -3592,12 +3647,35 @@ describe('first-party Cowork through client sessions', () => {
     }
   );
 
+  /**
+   * Settles `start()` with fake timers run forward: a task left unbound waits
+   * out its grace before claude.ai is asked about it.
+   */
+  async function pastUnboundGrace<T>(start: () => Promise<T>): Promise<T> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const promise = start();
+      let settled = false;
+      promise.then(
+        () => (settled = true),
+        () => (settled = true)
+      );
+      while (!settled) {
+        await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      return await promise;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
   it.each([
     ['list', '401'],
     ['events', '500'],
     ['chrome', 'No Chrome is listening on DevTools port'],
   ] as const)(
-    'reports a post-prepare %s failure and retains ownership only after possible submission',
+    'reports a post-prepare %s failure, then settles a possible submission from claude.ai',
     async (failure, cause) => {
       const boundary = accountBoundary();
       const { createCoworkClient: realClient } =
@@ -3633,24 +3711,17 @@ describe('first-party Cowork through client sessions', () => {
       } finally {
         boundary.failRecording();
         if (failure === 'chrome') await session.close();
-        else await expect(session.close()).rejects.toThrow('unbound');
+        // Once recording works again, the one session since holds the
+        // task's prompt: it is bound, proved finished, and restored.
+        else await pastUnboundGrace(() => session.close());
       }
-      if (failure === 'chrome') {
-        // beginTask checks identity before persisting intent or touching the UI.
-        expect(boundary.submissions).toBe(0);
-        expect(boundary.permissions).toEqual(boundary.originalPermissions);
-        return;
-      }
-      expect(boundary.permissions).not.toEqual(boundary.originalPermissions);
+      // beginTask checks identity before persisting intent or touching the UI.
+      expect(boundary.submissions).toBe(failure === 'chrome' ? 0 : 1);
+      expect(boundary.permissions).toEqual(boundary.originalPermissions);
       const root = path.join(lockHome.value, '.mcp-server-tester');
-      expect(await fs.readdir(root)).toContain('cowork-desktop-macos.lock');
-      const journal = JSON.parse(
-        await fs.readFile(
-          path.join(root, 'cowork-claude-ai-connectors.json'),
-          'utf8'
-        )
+      expect(await fs.readdir(root)).not.toContain(
+        'cowork-claude-ai-connectors.json'
       );
-      expect(journal.pendingTask).toEqual({ startedAt: expect.any(String) });
     },
     15_000
   );
@@ -3830,9 +3901,12 @@ describe('first-party Cowork through client sessions', () => {
     expect(boundary.permissions).toEqual(boundary.originalPermissions);
   }, 15_000);
 
-  it.each([{ submitFailure: true }, { storedPrompt: 'Find the report!' }])(
-    'retains unbound submission uncertainty instead of guessing or resetting ($submitFailure, $storedPrompt)',
-    async (failure) => {
+  it.each([
+    ['binds', { submitFailure: true }],
+    ['retains', { storedPrompt: 'Find the report!' }],
+  ] as const)(
+    '%s an unbound submission by the prompt of the one session since, never guessing (%o)',
+    async (outcome, failure) => {
       const boundary = accountBoundary(failure);
       const { createCoworkClient: realClient } =
         await import('./coworkClient.js');
@@ -3849,8 +3923,21 @@ describe('first-party Cowork through client sessions', () => {
         input: { prompt: 'Find the report' },
       });
       expect(result.error).toMatch(/permission rejected|refusing to guess/);
-      await expect(session.reset()).rejects.toThrow('unbound');
-      await expect(session.close()).rejects.toThrow('unbound');
+      expect(boundary.submissions).toBe(1);
+      expect(boundary.patches).toHaveLength(1);
+      if (outcome === 'binds') {
+        await pastUnboundGrace(() => session.reset());
+        await pastUnboundGrace(() => session.close());
+        expect(boundary.permissions).toEqual(boundary.originalPermissions);
+        return;
+      }
+      // Its one session holds another prompt: it can't be told apart.
+      await expect(pastUnboundGrace(() => session.reset())).rejects.toThrow(
+        'unbound'
+      );
+      await expect(pastUnboundGrace(() => session.close())).rejects.toThrow(
+        'unbound'
+      );
       const journal = JSON.parse(
         await fs.readFile(
           path.join(
@@ -3861,10 +3948,11 @@ describe('first-party Cowork through client sessions', () => {
           'utf8'
         )
       );
-      expect(journal.pendingTask).toEqual({ startedAt: expect.any(String) });
-      expect(boundary.submissions).toBe(1);
+      expect(journal.pendingTask).toEqual({
+        startedAt: expect.any(String),
+        promptSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
       expect(boundary.resets).toBe(0);
-      expect(boundary.patches).toHaveLength(1);
     },
     15_000
   );

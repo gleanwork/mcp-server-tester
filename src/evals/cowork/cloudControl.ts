@@ -37,6 +37,9 @@ import {
   type CoworkCloudPreparation,
 } from './cloudControlProtocol.js';
 
+/** Submissions the source authorizes per trial: the trial and one retry. */
+const ATTEMPTS_PER_TRIAL = 2;
+
 export interface CoworkAccountControlOptions {
   /** Actual coordinator bundle, not a worker-supplied configuration. */
   bundle: ShardBundle;
@@ -194,7 +197,9 @@ export async function createCoworkAccountControl(
   let lost = false;
   let closed = false;
   let nextBatch = 0;
-  let nextPrompt = 0;
+  // The current batch's prompts and how many more submissions each may have.
+  // Trials of a case share a prompt, so this is a count, not an order.
+  let promptBudget = new Map<string, number>();
   let prepared: CoworkCloudPreparation | undefined;
   let configuration:
     | Awaited<ReturnType<typeof configureCloudConnectors>>
@@ -267,17 +272,22 @@ export async function createCoworkAccountControl(
           writes: batch.writes,
           model: batch.model,
         };
-        nextPrompt = 0;
+        promptBudget = new Map();
+        for (const { input } of batch.requests)
+          promptBudget.set(
+            input.prompt,
+            (promptBudget.get(input.prompt) ?? 0) + ATTEMPTS_PER_TRIAL
+          );
         currentTask = undefined;
         return prepared;
       }
       case 'beginTask': {
         if (!configuration || !prepared)
           throw new Error('Prepare the authorized batch first.');
-        const expected = batches[nextBatch]!.requests[nextPrompt]?.input.prompt;
-        if (expected === undefined || request.prompt !== expected)
+        const budget = promptBudget.get(request.prompt) ?? 0;
+        if (budget < 1)
           throw new Error(
-            'Prompt does not match the next source-authorized trial.'
+            'Prompt is not a remaining source-authorized trial or retry.'
           );
         await configuration.confirmTaskComplete();
         // A prewarmed session with setup-only events is still eligible, but a
@@ -301,9 +311,9 @@ export async function createCoworkAccountControl(
         }
         sameIdentity(await io.read());
         const startedAt = Date.now();
-        await configuration.beginTask();
-        currentTask = { prompt: expected, startedAt };
-        nextPrompt++;
+        await configuration.beginTask(request.prompt);
+        currentTask = { prompt: request.prompt, startedAt };
+        promptBudget.set(request.prompt, budget - 1);
         return null;
       }
       case 'bindTask': {

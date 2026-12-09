@@ -20,7 +20,14 @@ export interface LinuxUi {
   reveal(node: LinuxUiNode): Promise<void>;
   /** The prompt, entered once in the specified entry. The driver verifies the result. */
   paste(node: LinuxUiNode, text: string): Promise<void>;
+  /**
+   * Open a new task the way the app's own New does: claude.ai's new-conversation
+   * page, which is unified Claude (chat and Cowork in one composer) when the
+   * account has it, and runs its work in the cloud.
+   */
   openCowork(): Promise<void>;
+  /** Open the classic Cowork screen (Chat | Cowork switch), for accounts without unified Claude. */
+  openClassicCowork(): Promise<void>;
   /** Open the managed new-task route without a draft parameter. Never sends. */
   openBlankManagedTask(): Promise<void>;
   /** One new-task link with `prompt` as its draft (empty for a blank task). Never sends. */
@@ -45,6 +52,9 @@ export function coworkUi(ui: DesktopUi): LinuxUi {
     reveal: (node) => ui.reveal(node),
     paste: (node, text) => ui.enterText(node, text),
     async openCowork() {
+      await ui.openLink('claude://claude.ai/new', 'open_cowork_failed');
+    },
+    async openClassicCowork() {
       await ui.openLink('claude://cowork/new', 'open_cowork_failed');
     },
     async openBlankManagedTask() {
@@ -67,6 +77,7 @@ export type LinuxDriverOperation =
   | 'submit'
   | 'hitl'
   | 'answer'
+  | 'decline'
   | 'stop'
   | 'diagnose';
 
@@ -76,7 +87,7 @@ export interface LinuxDriverReceipt {
   duration_ms: number;
   error?: string;
   scan?: 'incomplete';
-  denied?: 'folder_request';
+  denied?: 'folder_request' | 'approval';
   answered?: 'option' | 'advance';
 }
 

@@ -10,6 +10,7 @@ import { machineRunner, runShardOverChannel } from './channel.js';
 import { collectShard } from './collect.js';
 import {
   parseCoordinatorMessage,
+  parseWorkerMessage,
   readClientResult,
   writeShardBundle,
   type ShardTokens,
@@ -673,17 +674,21 @@ describe('runShardOverChannel', () => {
     });
   });
 
-  it('fails a worker that goes silent', async () => {
-    const { channel } = scriptedChannel([]);
+  it('sends the worker heartbeats, and fails a worker that goes silent', async () => {
+    const { channel, sent } = scriptedChannel([]);
     const outcome = await runShardOverChannel(
       channel,
       spec,
       quiet,
       new AbortController().signal,
-      { silenceMs: 100 }
+      { silenceMs: 100, heartbeatMs: 20 }
     );
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toContain('its channel may be gone');
+    expect(
+      sent.filter((line) => parseCoordinatorMessage(line).type === 'heartbeat')
+        .length
+    ).toBeGreaterThan(1);
   });
 
   it('skips stray lines, and fails on a message outside the protocol', async () => {
@@ -726,6 +731,61 @@ describe('collectShard', () => {
     });
     await expect(run).rejects.toThrow('"../escape" can\'t name a token file.');
     await expect(fs.stat(path.join(root, 'escape'))).rejects.toThrow();
+  });
+
+  it('stops waiting for a grant once the coordinator goes silent, leaving the later trials unsent', async () => {
+    const root = await tempDir();
+    const shard = await shardIn(
+      root,
+      [],
+      ['a', 'b', 'c'].map((caseId) => ({ caseId, prompt: caseId }))
+    );
+    // The coordinator's lines: it grants the first trial, then nothing
+    // reaches the worker, as when a `docker exec` stdin stream stalls.
+    const queue: string[] = [];
+    let wake: (() => void) | undefined;
+    const input = (async function* () {
+      for (;;) {
+        while (queue.length) yield queue.shift()!;
+        await new Promise<void>((resolve) => (wake = resolve));
+      }
+    })();
+    const push = (message: object) => {
+      queue.push(JSON.stringify(message));
+      wake?.();
+    };
+    const trials: Array<{ caseId: string; status: string; path: string }> = [];
+    const telemetryStatus = (telemetry: unknown) =>
+      (telemetry as { caseExecution?: { status?: string } } | undefined)
+        ?.caseExecution?.status;
+    let acquires = 0;
+    const code = await collectShard({
+      bundleDir: shard.bundleDir,
+      resultsDir: shard.resultsDir,
+      input,
+      write: (line) => {
+        const message = parseWorkerMessage(line.trim());
+        if (message.type === 'need-tokens')
+          push({ type: 'tokens', byServer: { acme: { accessToken: 't' } } });
+        if (message.type === 'acquire' && acquires++ === 0)
+          push({ type: 'granted', key: message.key });
+        if (message.type === 'trial')
+          trials.push({ ...message, caseId: message.key.caseId });
+      },
+      env: {
+        MST_TOKENS_DIR: path.join(root, 'tokens'),
+        MST_HEARTBEAT_MS: '20',
+        MST_COORDINATOR_SILENCE_MS: '200',
+      },
+    });
+    expect(code).toBe(0);
+    const last = new Map(trials.map((trial) => [trial.caseId, trial]));
+    expect(last.get('a')?.status).toBe('collected');
+    const c = await readClientResult(
+      path.join(shard.resultsDir, last.get('c')!.path)
+    );
+    expect(c.result.error).toContain('The coordinator sent nothing for 0 s');
+    expect(telemetryStatus(c.result.telemetry)).toBe('not-submitted');
   });
 });
 

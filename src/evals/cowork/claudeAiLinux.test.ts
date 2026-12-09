@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { coworkClaudeAi } from './claudeAi.js';
 import { parseClaudeTranscript } from './transcript.js';
 import type { CoworkDesktop } from './desktop.js';
+import { CoworkSetupMismatchError } from './interaction.js';
 import {
   COWORK_CLOUD_CONTROL_PROTOCOL,
   type CoworkCloudControlRequest,
@@ -59,6 +60,7 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
         allowedTools: [],
         blockedTools: [],
         managedServers: [],
+        uninventoriedServers: [],
         serverDisplayNames: {},
         failOnApproval: true,
         catalogDrift: 'fail',
@@ -81,6 +83,9 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
           },
           restart: vi.fn(async () => {
             actions.push('restart');
+          }),
+          refreshAccount: vi.fn(async () => {
+            actions.push('refresh account');
           }),
           dispose: vi.fn(async () => {
             actions.push('base-dispose');
@@ -171,7 +176,13 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
     const session = await prepared(wrapper);
     expect(session.app?.version).toBe('linux-test');
     expect(base.prepare).toHaveBeenCalledOnce();
-    expect(actions.slice(0, 2)).toEqual(['preflight', 'prepare']);
+    // Claude's page read the account before the source wrote this batch's
+    // connector settings; new chats copy them from that page.
+    expect(actions.slice(0, 3)).toEqual([
+      'preflight',
+      'prepare',
+      'refresh account',
+    ]);
     await wrapper.diagnose!({
       dir: host.home,
       dataDir: wrapper.dataDirectory({}),
@@ -202,6 +213,7 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
     await session.restart!();
     expect(actions).toContain('reset');
     expect(actions).toContain('restart');
+    expect(actions.filter((a) => a === 'refresh account')).toHaveLength(1);
     await wrapper.handleHitl({ deadlineAt: Date.now() + 1_000 });
     expect(base.handleHitl).not.toHaveBeenCalled();
     await session.dispose();
@@ -317,6 +329,70 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
       ],
     });
   }, 15_000);
+
+  it("fails preparation when Claude can't load the batch's settings, and dispose restores the source's settings", async () => {
+    const prepare = base.prepare;
+    base.prepare = vi.fn(
+      async (options: Parameters<CoworkDesktop['prepare']>[0]) => {
+        const { refreshAccount: _refreshAccount, ...session } =
+          await prepare(options);
+        return session;
+      }
+    );
+    const wrapper = desktop();
+    await expect(prepared(wrapper)).rejects.toThrow(
+      "can't make Claude load the batch's connector settings"
+    );
+    expect(base.submit).not.toHaveBeenCalled();
+    await wrapper.dispose!();
+    expect(methods).toEqual(['prepare', 'confirmTaskComplete', 'restore']);
+  });
+
+  describe('a session without the batch connectors', () => {
+    async function validate(tools: string[]) {
+      preparation.plan = {
+        ...preparation.plan,
+        allowedTools: ['mcp__Search__search'],
+        managedServers: ['Search'],
+        serverDisplayNames: { Search: 'Search' },
+      };
+      const wrapper = desktop();
+      await prepared(wrapper);
+      await wrapper.submit(PROMPT, { deadlineAt: Date.now() + 10_000 });
+      const dir = join(host.home, 'trial');
+      await mkdir(dir);
+      await writeFile(
+        join(dir, 'audit.jsonl'),
+        `${JSON.stringify({ type: 'system', subtype: 'init', tools, mcp_servers: [] })}\n${JSON.stringify({ type: 'result', subtype: 'success', result: 'Done', is_error: false })}\n`
+      );
+      const transcript = await parseClaudeTranscript({
+        id: 'local_cse_owned',
+        sessionDir: dir,
+        metadataPath: join(dir, 'metadata.json'),
+        metadata: { sessionId: 'cse_owned', initialMessage: PROMPT },
+        statMtimeMs: 0,
+      });
+      // The source checks the same events; its error arrives only as text.
+      rejectMethod = 'verify';
+      return wrapper.validateTranscript!(transcript);
+    }
+
+    it("is a typed setup mismatch even though the source's error is text", async () => {
+      const error = await validate(['Bash']).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(CoworkSetupMismatchError);
+      expect((error as Error).message).toMatch(
+        /1 missing tools.*mcp__Search__search/
+      );
+    }, 10_000);
+
+    it("keeps the source's error when the events match the plan", async () => {
+      const error = await validate(['mcp__Search__search']).catch(
+        (e: unknown) => e
+      );
+      expect(error).not.toBeInstanceOf(CoworkSetupMismatchError);
+      expect((error as Error).message).toMatch(/still pending/);
+    }, 10_000);
+  });
 
   it('rejects managed/gateway preflight before source account mutations', async () => {
     base.prepare = vi.fn(async () => {

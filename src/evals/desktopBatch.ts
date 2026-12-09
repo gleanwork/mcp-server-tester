@@ -54,7 +54,11 @@ import {
 } from './readinessCheck.js';
 import { readOnlyServerLabels } from './writeModes.js';
 import type { MCPConfig } from '../config/mcpConfig.js';
-import { failedAfterClient, thrownEnding } from './trialEnding.js';
+import {
+  failedAfterClient,
+  resumeCollects,
+  thrownEnding,
+} from './trialEnding.js';
 
 /**
  * Failed cases in a row after which a batch stops submitting. A reset that
@@ -477,6 +481,17 @@ export async function runDesktopBatch<Session>(
   );
 }
 
+const RETRIES_TRIALS = Symbol('mst.retriesTrials');
+
+/**
+ * Marks a client whose trial, failed in a way `mst run --resume` would collect
+ * again, the batch resets and runs once more, so the failure stays the
+ * trial's.
+ */
+export function retriesTrials<T extends ClientDefinition>(definition: T): T {
+  return Object.assign(definition, { [RETRIES_TRIALS]: true });
+}
+
 /**
  * Collects fixed-settings sessions with the same loop as the leased desktop
  * helper. Run-only clients get one one-shot session per trial when a worker
@@ -560,6 +575,9 @@ export async function collectClientBatch(
             : undefined,
           readOnly: (servers) =>
             readOnlyServerLabels(servers, context.evalConfig.writes),
+          retry:
+            (definition as { [RETRIES_TRIALS]?: true })[RETRIES_TRIALS] ===
+            true,
         },
         secrets,
         cancelled
@@ -605,6 +623,8 @@ async function runSessionBatch(
   context: Pick<ClientRunContext, 'reportResult' | 'acquire'> & {
     /** The session's servers with no write mode (ADR 0014). */
     readOnly?: (servers: readonly MCPConfig[]) => ReadonlySet<string>;
+    /** See `retriesTrials`. */
+    retry?: boolean;
   },
   secrets: readonly string[],
   cancelled?: () => boolean
@@ -673,11 +693,38 @@ async function runSessionBatch(
       }
       await acquire?.(index);
       if (cancelled?.()) break;
-      const outcome = await session.run({
+      const trial = {
         caseId: request.caseId,
         trial: request.trial,
         input: { prompt: request.input.prompt },
-      });
+      };
+      let outcome = await session.run(trial);
+      // A failure `mst run --resume` would collect again is retried here,
+      // once, after a reset: it costs the trial an attempt, not the batch.
+      if (
+        context.retry &&
+        outcome.continuation !== 'stop' &&
+        resumeCollects(outcome.result)
+      ) {
+        const retriedAfter = redactClientSecrets(
+          outcome.result.error ?? 'infrastructure failure',
+          secrets
+        );
+        let reset = true;
+        try {
+          await session.reset();
+        } catch (error) {
+          reset = false;
+          blocked = `Not submitted because ${theApp} could not be reset after an earlier failed case: ${redact(error, 'reset failed')}`;
+        }
+        if (reset) {
+          outcome = await session.run(trial);
+          outcome.result.telemetry = {
+            ...outcome.result.telemetry,
+            retriedAfter,
+          };
+        }
+      }
       resetBeforeCase = outcome.continuation === 'reset';
       // Before the reset changes what the desktop shows. Its calls on
       // `read-only` servers are checked against the tools they listed.

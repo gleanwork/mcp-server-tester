@@ -15,6 +15,7 @@ import {
   type CloudConnectorIO,
   type PermissionPatch,
 } from './claudeAiConnectors.js';
+import { CoworkSetupMismatchError } from './interaction.js';
 import { CoworkCloudPreparationSchema } from './cloudControlProtocol.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -667,6 +668,35 @@ describe('durable cloud task ownership', () => {
     });
   });
 
+  it('gives a submit time to show its session before releasing an unbound task', async () => {
+    await withJournal(async (path) => {
+      const { io } = permissionFixture();
+      io.findTaskSessions = vi.fn(async () => []);
+      const session = await configureCloudConnectors(
+        io,
+        transactionConfig,
+        path
+      );
+      await session.beginTask('the prompt');
+      const delays: number[] = [];
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        run: () => void,
+        ms?: number
+      ) => {
+        delays.push(ms ?? 0);
+        run();
+        return 0;
+      }) as unknown as typeof setTimeout);
+      try {
+        await session.restore();
+      } finally {
+        timer.mockRestore();
+      }
+      expect(Math.max(...delays)).toBeGreaterThan(50_000);
+      expect(io.findTaskSessions).toHaveBeenCalledOnce();
+    });
+  });
+
   it('persists the task before submit, binds once, and gates restoration on provider proof', async () => {
     await withJournal(async (path) => {
       const { state, io } = permissionFixture();
@@ -682,7 +712,7 @@ describe('durable cloud task ownership', () => {
       expect(Number.isFinite(Date.parse(unbound.pendingTask!.startedAt))).toBe(
         true
       );
-      await expect(session.restore()).rejects.toThrow(/unbound.*manual/is);
+      await expect(session.restore()).rejects.toThrow(/unbound.*can't list/is);
       expect(io.patch).toHaveBeenCalledTimes(1);
       expect(io.assertTaskComplete).not.toHaveBeenCalled();
       await expect(session.beginTask()).rejects.toThrow(/pending task/i);
@@ -895,7 +925,7 @@ describe('durable cloud task ownership', () => {
 
 describe('cloud connector configuration', () => {
   it.each([false, true])(
-    'refuses preparation when an excluded connected inventory fails (saved keys: %s)',
+    'blocks every saved key of an excluded connected server whose inventory fails (saved keys: %s)',
     async (savedKeys) => {
       const dir = await mkdtemp(join(tmpdir(), 'mst-connectors-inventory-'));
       const state = structuredClone(policySnapshot);
@@ -915,24 +945,25 @@ describe('cloud connector configuration', () => {
       };
       try {
         const journal = join(dir, 'journal.json');
-        await expect(
-          configureCloudConnectors(
-            io,
-            { servers: { docs: { policy: 'read-only' } } },
-            journal
-          )
-        ).rejects.toThrow(/Task Board.*Tool inventory HTTP 503/);
-        expect(state.permissions).toEqual(original);
-        await expect(readFile(journal)).rejects.toMatchObject({
-          code: 'ENOENT',
+        const prepared = await configureCloudConnectors(
+          io,
+          { servers: { docs: { policy: 'read-only' } } },
+          journal
+        );
+        expect(prepared.plan.uninventoriedServers).toEqual(['Task_Board']);
+        expect(prepared.plan.managedServers).toContain('Task_Board');
+        expect(state.permissions).toMatchObject({
+          ...(savedKeys ? { 'tasks:old-tool': false } : {}),
+          'docs:search': true,
         });
+        expect(original).toEqual(savedKeys ? { 'tasks:old-tool': true } : {});
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
     }
   );
 
-  it('recovers an earlier transaction before refusing an excluded inventory gap', async () => {
+  it('recovers an earlier transaction before planning around an excluded inventory gap', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mst-connectors-recovery-'));
     const state = structuredClone(policySnapshot);
     const io: CloudConnectorIO = {
@@ -953,13 +984,11 @@ describe('cloud connector configuration', () => {
       expect(state.permissions['docs:search']).toBe(true);
       state.servers[1]!.tools = [];
       state.servers[1]!.toolDiscoveryError = 'Tool inventory HTTP 503';
-      await expect(
-        configureCloudConnectors(io, config, journal)
-      ).rejects.toThrow(/Task Board.*Tool inventory HTTP 503/);
-      expect(state.permissions).toEqual({});
-      await expect(readFile(journal)).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
+      const prepared = await configureCloudConnectors(io, config, journal);
+      expect(prepared.plan.uninventoriedServers).toEqual(['Task_Board']);
+      // The earlier transaction was undone first: only this plan's keys are set.
+      expect(state.permissions).toEqual(prepared.plan.patch);
+      expect(state.permissions['docs:search']).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1054,16 +1083,18 @@ describe('cloud connector configuration', () => {
     }
   );
 
-  it('refuses an explicit block with an unavailable connected inventory but permits inheritance', () => {
+  it('blocks a connected server with an unavailable inventory by its saved keys, and leaves an inherited one alone', () => {
     const unavailable = structuredClone(policySnapshot);
     unavailable.servers[1]!.tools = [];
     unavailable.servers[1]!.toolDiscoveryError = 'Tool inventory HTTP 503';
-    expect(() =>
-      planCloudConnectors(unavailable, {
-        default: 'inherit',
-        servers: { tasks: { policy: 'block' } },
-      })
-    ).toThrow(/Task Board.*Tool inventory HTTP 503/);
+    unavailable.permissions['tasks:old-tool'] = true;
+    const blocked = planCloudConnectors(unavailable, {
+      default: 'inherit',
+      servers: { tasks: { policy: 'block' } },
+    });
+    expect(blocked.patch).toEqual({ 'tasks:old-tool': false });
+    expect(blocked.uninventoriedServers).toEqual(['Task_Board']);
+    delete unavailable.permissions['tasks:old-tool'];
     expect(
       planCloudConnectors(unavailable, { default: 'inherit' }).patch
     ).toEqual({});
@@ -1364,9 +1395,10 @@ describe('cloud connector configuration', () => {
     unavailable.servers[0]!.toolDiscoveryError = 'HTTP 401';
     unavailable.servers[0]!.tools = [];
     unavailable.permissions['glean:old-tool'] = true;
-    expect(() => planCloudConnectors(unavailable, { servers: {} })).toThrow(
-      'Cannot configure'
-    );
+    expect(planCloudConnectors(unavailable, { servers: {} })).toMatchObject({
+      patch: { 'glean:old-tool': false },
+      uninventoriedServers: ['Glean'],
+    });
     expect(() =>
       planCloudConnectors(unavailable, {
         servers: { glean: { policy: 'allow-all' } },
@@ -1607,6 +1639,31 @@ describe('connector catalog drift', () => {
     ).toEqual({ unlisted: [], unloaded: ['mcp__Acme_Documents__send'] });
   });
 
+  it("gives every version of a tool already in the settings the tool's decision", () => {
+    const old = 'a'.repeat(32);
+    const plan = planCloudConnectors(
+      {
+        ...policySnapshot,
+        permissions: {
+          [`docs:search-${old}`]: false,
+          [`docs:send-${old}`]: true,
+          // Not a version of search: another tool, or not a version hash.
+          [`docs:search_all-${old}`]: false,
+          'docs:search-notahash': false,
+        },
+      },
+      { servers: { docs: { policy: 'read-only' } } }
+    );
+    expect(plan.patch).toMatchObject({
+      'docs:search-hash': true,
+      [`docs:search-${old}`]: true,
+      'docs:send-hash': false,
+      [`docs:send-${old}`]: false,
+    });
+    expect(plan.patch).not.toHaveProperty(`docs:search_all-${old}`);
+    expect(plan.patch).not.toHaveProperty('docs:search-notahash');
+  });
+
   it('still fails in record mode when a server loaded none of its allowed tools', () => {
     const plan = planCloudConnectors(policySnapshot, {
       servers: {
@@ -1636,22 +1693,81 @@ describe('connector catalog drift', () => {
     expect(result.builtinApprovalRequests).toEqual(['WebFetch']);
   });
 
-  it.each(['mcp__Acme_Documents__search', 'mcp__Other_Server__lookup'])(
-    'fails on an approval prompt for MCP tool %s',
-    (tool) => {
-      expect(() =>
-        verifyCloudConnectorEvents(readOnly(), [
-          init(['mcp__Acme_Documents__search']),
-          prompt(tool),
-        ])
-      ).toThrow('Cloud requested 1 tool approvals');
+  it.each(['fail', 'record'] as const)(
+    "fails the trial, not setup, when a session exposes an uninventoried blocked server's tool (catalogDrift %s)",
+    (catalogDrift) => {
+      const unavailable = structuredClone(policySnapshot);
+      unavailable.servers[1]!.tools = [];
+      unavailable.servers[1]!.toolDiscoveryError = 'Tool inventory HTTP 403';
+      const plan = planCloudConnectors(unavailable, {
+        servers: { docs: { policy: 'read-only' } },
+        catalogDrift,
+      });
+      const events = (tools: string[]) => [
+        {
+          payload: {
+            type: 'system',
+            subtype: 'init',
+            tools: ['mcp__Acme_Documents__search', ...tools],
+          },
+        },
+      ];
+      expect(verifyCloudConnectorEvents(plan, events([]))).toMatchObject({
+        uninventoriedServers: ['Task_Board'],
+      });
+      let thrown: unknown;
+      try {
+        verifyCloudConnectorEvents(plan, events(['mcp__Task_Board__create']));
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(Error);
+      expect(thrown).not.toBeInstanceOf(CoworkSetupMismatchError);
+      expect(String(thrown)).toContain(
+        'exposed 1 tools of a blocked connector whose tool inventory was unavailable: mcp__Task_Board__create'
+      );
     }
   );
+
+  it("records a prompt from Claude's own session server, such as add_repo, as client behavior", () => {
+    const result = verifyCloudConnectorEvents(readOnly(), [
+      init([
+        'mcp__Acme_Documents__search',
+        'mcp__claude-code-remote__add_repo',
+      ]),
+      prompt('mcp__claude-code-remote__add_repo'),
+    ]);
+    expect(result.approvalRequests).toBe(0);
+    expect(result.builtinApprovalRequests).toEqual([
+      'mcp__claude-code-remote__add_repo',
+    ]);
+  });
+
+  it.each([
+    'mcp__Acme_Documents__search',
+    'mcp__Other_Server__lookup',
+    // A name merely starting like a session server's is not one.
+    'mcp__claude-code-remote-copy__add_repo',
+  ])('fails on an approval prompt for MCP tool %s', (tool) => {
+    expect(() =>
+      verifyCloudConnectorEvents(readOnly(), [
+        init(['mcp__Acme_Documents__search']),
+        prompt(tool),
+      ])
+    ).toThrow('Cloud requested 1 tool approvals');
+  });
 
   it('reads a prepared plan from a source that predates the setting as fail', () => {
     const { catalogDrift: _omitted, ...legacy } = readOnly('record');
     expect(
       CoworkCloudPreparationSchema.shape.plan.parse(legacy).catalogDrift
     ).toBe('fail');
+  });
+
+  it('reads a prepared plan from a source that predates uninventoried servers as having none', () => {
+    const { uninventoriedServers: _omitted, ...legacy } = readOnly();
+    expect(
+      CoworkCloudPreparationSchema.shape.plan.parse(legacy).uninventoriedServers
+    ).toEqual([]);
   });
 });

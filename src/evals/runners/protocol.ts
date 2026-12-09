@@ -107,6 +107,8 @@ const CoordinatorMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('cancel'), reason: z.string() }),
   z.object({ type: z.literal('granted'), key: TrialKeySchema }),
+  // Says the coordinator's side of the channel still delivers.
+  z.object({ type: z.literal('heartbeat'), at: z.string() }),
 ]);
 export type CoordinatorMessage = z.infer<typeof CoordinatorMessageSchema>;
 /** What a `tokens` message carries. */

@@ -16,7 +16,10 @@ import {
   redactClientError,
   redactedClientRun,
 } from '../clientSecrets.js';
-import { isClientUnavailable } from '../clientUnavailable.js';
+import {
+  ClientUnavailableError,
+  isClientUnavailable,
+} from '../clientUnavailable.js';
 import {
   expandWorkerConnectors,
   writeTokenFile,
@@ -89,8 +92,9 @@ export interface CollectShardOptions {
   /**
    * `MST_TOKENS_DIR` (default `/run/mst/tokens`), `MST_IMAGE` (the image's
    * digest), `MST_PLUGIN_DIR` (where plugin packages are installed; default
-   * the working directory), `MST_HEARTBEAT_MS` (default 15000) and
-   * `MST_TOKEN_RENEW_MS` (how long before expiry to ask again; default 120000).
+   * the working directory), `MST_HEARTBEAT_MS` (default 15000),
+   * `MST_COORDINATOR_SILENCE_MS` (how long without a coordinator line before
+   * no trial waits for a grant; default 60000) and `MST_TOKEN_RENEW_MS` (how long before expiry to ask again; default 120000).
    */
   env?: Readonly<Record<string, string | undefined>>;
 }
@@ -160,6 +164,7 @@ export async function collectShard(
   const bundle = await readShardBundle(options.bundleDir);
   const tokensDir = env.MST_TOKENS_DIR ?? DEFAULT_TOKENS_DIR;
   const heartbeatMs = Number(env.MST_HEARTBEAT_MS ?? 15_000);
+  const silenceMs = Number(env.MST_COORDINATOR_SILENCE_MS ?? 60_000);
   const renewMs = Number(env.MST_TOKEN_RENEW_MS ?? 120_000);
   const firstRequest = bundle.batches[0]?.requests[0];
 
@@ -170,31 +175,41 @@ export async function collectShard(
     cancelled = true;
     waiting.resolve({ byServer: {} });
     // A trial waiting for room won't run now.
-    for (const grant of grants.values()) grant();
+    for (const grant of grants.values()) grant.resolve();
     grants.clear();
   };
+  // The coordinator's heartbeats stopped arriving: no grant will come, so
+  // no trial waits for one. Each trial not sent can run on another machine.
+  let lost: ClientUnavailableError | undefined;
+  let heardAt = Date.now();
   /** Waits until the coordinator has room for this trial. */
   const acquire = async (key: TrialKey): Promise<void> => {
     if (cancelled) return;
-    const granted = new Promise<void>((resolve) =>
-      grants.set(grantKey(key), resolve)
+    if (lost) throw lost;
+    const granted = new Promise<void>((resolve, reject) =>
+      grants.set(grantKey(key), { resolve, reject })
     );
     send({ type: 'acquire', key });
     await granted;
   };
   // Trials waiting for room under the run's limits, by key.
-  const grants = new Map<string, () => void>();
+  const grants = new Map<
+    string,
+    { resolve: () => void; reject: (error: Error) => void }
+  >();
   const grantKey = (key: TrialKey) =>
     JSON.stringify([key.variant, key.caseId, key.trial]);
   // Read the coordinator's messages for as long as the shard runs.
   const reading = (async () => {
     for await (const line of options.input) {
+      heardAt = Date.now();
       const message = parseCoordinatorMessage(line);
+      if (message.type === 'heartbeat') continue;
       if (message.type === 'cancel') cancel();
       else if (message.type === 'granted') {
         const grant = grants.get(grantKey(message.key));
         grants.delete(grantKey(message.key));
-        grant?.();
+        grant?.resolve();
       } else {
         const { type: _type, ...tokens } = message;
         waiting.resolve(tokens);
@@ -214,10 +229,15 @@ export async function collectShard(
     platform: process.platform,
     client: { name: firstRequest?.config.type ?? 'none' },
   });
-  const heartbeat = setInterval(
-    () => send({ type: 'heartbeat', at: new Date().toISOString() }),
-    heartbeatMs
-  );
+  const heartbeat = setInterval(() => {
+    send({ type: 'heartbeat', at: new Date().toISOString() });
+    if (lost || Date.now() - heardAt <= silenceMs) return;
+    lost = new ClientUnavailableError(
+      `The coordinator sent nothing for ${Math.round(silenceMs / 1000)} s; its channel may be gone.`
+    );
+    for (const grant of grants.values()) grant.reject(lost);
+    grants.clear();
+  }, heartbeatMs);
   heartbeat.unref();
 
   // Connector servers arrive as declarations; this machine expands them.

@@ -15,6 +15,7 @@ const operation = z.enum([
   'submit',
   'hitl',
   'answer',
+  'decline',
   'stop',
   'diagnose',
 ]);

@@ -107,6 +107,28 @@ describe('desktopReady', () => {
     expect(desktop.pressed).toEqual(['Continue']);
   });
 
+  it('waits out a gateway notice shown over a prompt already on the bus', async () => {
+    const desktop = new FakeDesktop();
+    const notice = [
+      node('label', 'This app uses a custom inference gateway'),
+      node('button', 'Continue'),
+      PROMPT,
+    ];
+    let continued = false;
+    desktop.press = async (target) => {
+      desktop.pressed.push(target.name);
+      continued ||= target.name === 'Continue';
+      return true;
+    };
+    desktop.screen = () =>
+      continued && desktop.time >= 2000 ? [PROMPT] : notice;
+    await expect(
+      desktopReady(desktop, desktop.options())
+    ).resolves.toBeUndefined();
+    expect(desktop.pressed).toEqual(['Continue']);
+    expect(desktop.time).toBeGreaterThanOrEqual(2000);
+  });
+
   it('warms the VM with one task, then opens a new task', async () => {
     const desktop = new FakeDesktop();
     desktop.screen = () => [PROMPT, START];

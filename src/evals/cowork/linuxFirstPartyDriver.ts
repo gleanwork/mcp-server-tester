@@ -157,6 +157,11 @@ interface Surface {
   entry: LinuxUiNode;
   header: LinuxUiNode;
   model: string;
+  /**
+   * The composer's one native submit control: unified Claude sends a message;
+   * the classic Cowork screen starts a task.
+   */
+  submit: 'Send message' | 'Start task';
 }
 
 class FirstPartyDriver {
@@ -250,13 +255,17 @@ class FirstPartyDriver {
     until = this.deadlineAt,
     code = 'deadline_exceeded'
   ): Promise<Surface> {
+    // Unified Claude has no Chat | Cowork switch. The classic screen has one,
+    // and only its Cowork side runs a task; plain chat is never submitted.
     const cowork = controls(nodes, ['Cowork'], ['radio button'], false);
     const chat = controls(nodes, ['Chat'], ['radio button'], false);
+    const unified = cowork.length === 0 && chat.length === 0;
     if (
-      cowork.length !== 1 ||
-      chat.length !== 1 ||
-      !cowork[0]!.selected ||
-      chat[0]!.selected
+      !unified &&
+      (cowork.length !== 1 ||
+        chat.length !== 1 ||
+        !cowork[0]!.selected ||
+        chat[0]!.selected)
     ) {
       throw new DriverFailure('first_party_cowork_not_ready');
     }
@@ -276,7 +285,12 @@ class FirstPartyDriver {
     ) {
       throw new DriverFailure('composer_not_empty');
     }
-    return { entry, header: headers[0]!, model };
+    return {
+      entry,
+      header: headers[0]!,
+      model,
+      submit: unified ? 'Send message' : 'Start task',
+    };
   }
 
   async waitEmpty(): Promise<Surface> {
@@ -308,6 +322,25 @@ class FirstPartyDriver {
     );
   }
 
+  /**
+   * Opens an empty task composer: unified Claude first, as the app's own New
+   * does; the classic Cowork screen only when that never shows one.
+   */
+  async openTask(): Promise<Surface> {
+    await this.action(() => this.ui.openCowork());
+    try {
+      return await this.waitEmpty();
+    } catch (error) {
+      if (
+        !(error instanceof DriverFailure) ||
+        error.message !== 'first_party_cowork_not_ready'
+      )
+        throw error;
+    }
+    await this.action(() => this.ui.openClassicCowork());
+    return this.waitEmpty();
+  }
+
   async probe(): Promise<LinuxDriverReceipt> {
     await this.surface(await this.bounded(() => this.ui.snapshot()), true);
     return this.receipt('ready');
@@ -317,8 +350,7 @@ class FirstPartyDriver {
     const nodes = await this.bounded(() => this.ui.snapshot());
     if (controls(nodes, ['Stop response', 'Stop task']).length)
       throw new DriverFailure('first_party_task_running');
-    await this.action(() => this.ui.openCowork());
-    await this.waitEmpty();
+    await this.openTask();
     return this.receipt('ready');
   }
 
@@ -400,8 +432,7 @@ class FirstPartyDriver {
       payload.targetModel === undefined
         ? undefined
         : targetLabel(payload.targetModel);
-    await this.action(() => this.ui.openCowork());
-    const initial = await this.waitEmpty();
+    const initial = await this.openTask();
     if (target !== undefined) await this.selectModel(target, initial);
     const nodes = await this.bounded(() => this.ui.snapshot());
     const before = await this.surface(nodes, true);
@@ -443,6 +474,8 @@ class FirstPartyDriver {
         );
         if (surface.model !== before.model)
           throw new DriverFailure('model_changed_before_submit');
+        if (surface.submit !== before.submit)
+          throw new DriverFailure('composer_changed_before_submit');
         const text = await this.bounded(
           () => this.ui.readText(surface.entry),
           until,
@@ -452,7 +485,7 @@ class FirstPartyDriver {
           throw new DriverFailure('prompt_changed_before_submit');
         const starts = controls(
           snapshot,
-          ['Start task'],
+          [before.submit],
           ['button'],
           true,
           false
@@ -499,6 +532,22 @@ class FirstPartyDriver {
       throw new DriverFailure('account_approval_scope_unsupported');
     }
     return this.receipt('hitl_checked');
+  }
+
+  /**
+   * Declines the task's one open approval card: a policy that allows no
+   * approval never lets a held tool call run, and the task goes on without
+   * it. Presses only Decline, never Allow once or Always allow, and only when
+   * exactly one card shows both Decline and Allow once.
+   */
+  async decline(): Promise<LinuxDriverReceipt> {
+    const nodes = await this.bounded(() => this.ui.snapshot());
+    const declines = controls(nodes, ['Decline']);
+    const once = controls(nodes, ['Allow once']);
+    if (declines.length !== 1 || once.length !== 1)
+      return this.receipt('hitl_checked');
+    await this.action(() => this.ui.activate(declines[0]!));
+    return { ...this.receipt('hitl_checked'), denied: 'approval' };
   }
 
   async answer(
@@ -758,6 +807,8 @@ export async function runFirstPartyLinux(
         return await driver.hitl(payload.approveWrites === true);
       case 'answer':
         return await driver.answer(payload.questions);
+      case 'decline':
+        return await driver.decline();
       case 'stop':
         return await driver.stop();
       case 'diagnose':
@@ -767,7 +818,9 @@ export async function runFirstPartyLinux(
     }
   } catch (error) {
     if (
-      (operation === 'hitl' || operation === 'answer') &&
+      (operation === 'hitl' ||
+        operation === 'answer' ||
+        operation === 'decline') &&
       driver.actions === 0 &&
       error instanceof LinuxUiError &&
       SCAN_INCOMPLETE.has(error.code)

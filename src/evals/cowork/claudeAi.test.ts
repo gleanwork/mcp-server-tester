@@ -43,6 +43,7 @@ import {
   coworkClaudeAi,
   fetchCloudFile,
   restoreClaudeAiConnectors,
+  SETTLE_PROGRAM,
   setClaudePageRetryDelaysForTests,
   settleTask,
 } from './claudeAi.js';
@@ -177,6 +178,45 @@ describe('claude.ai session adapter', () => {
       ])
     ).toBe('exact\nprompt');
     expect(cloudInitialMessage([])).toBeUndefined();
+  });
+
+  it("reads unified Claude's prompt past the app's whole system-reminder blocks only", () => {
+    const sent = (content: unknown[]) =>
+      cloudInitialMessage([
+        {
+          source: 'client',
+          payload: { type: 'user', message: { role: 'user', content } },
+        },
+      ]);
+    const reminder =
+      "<system-reminder>The user's timezone is UTC (UTC+00:00). Message sent at Tue 2026-12-08 22:15 local time.</system-reminder>";
+    expect(
+      sent([
+        { type: 'text', text: reminder },
+        { type: 'text', text: PROMPT },
+      ])
+    ).toBe(PROMPT);
+    // Text the user typed around a reminder is still the user's prompt.
+    expect(sent([{ type: 'text', text: `${reminder} ${PROMPT}` }])).toBe(
+      `${reminder} ${PROMPT}`
+    );
+    expect(sent([{ type: 'text', text: `${PROMPT}\n${reminder}` }])).toBe(
+      `${PROMPT}\n${reminder}`
+    );
+    const between = `${reminder} ${PROMPT} ${reminder}`;
+    expect(sent([{ type: 'text', text: between }])).toBe(between);
+    // A plain string is never rewritten.
+    expect(
+      cloudInitialMessage([
+        {
+          source: 'client',
+          payload: {
+            type: 'user',
+            message: { role: 'user', content: reminder },
+          },
+        },
+      ])
+    ).toBe(reminder);
   });
 
   it('binds a prewarmed session by its first submitted prompt, not VM creation time', () => {
@@ -395,6 +435,20 @@ class ClaudeAccount {
   sessions: CloudSession[] = [];
   /** Session files by `<session id>:<path>`. */
   files = new Map<string, { status: number; body: unknown }>();
+  /**
+   * Unified Claude conversations, newest first. Each names the workspace
+   * session that ran it; that session is left out of the Cowork list.
+   */
+  conversations: Array<{
+    uuid: string;
+    name?: string;
+    created_at?: string;
+    updated_at?: string;
+    workspace_session_id?: string | null;
+  }> = [];
+  conversationsStatus = 200;
+  /** Session ids `/v1/code/sessions` leaves out: chat-bound workspace sessions. */
+  unlisted = new Set<string>();
   eventPageSize = 2;
   permissions: Record<string, boolean> = {
     'srv-search:search': false,
@@ -489,7 +543,10 @@ class ClaudeAccount {
       if (this.listStatus !== 200) return json({}, this.listStatus);
       const limit = Number(url.searchParams.get('limit'));
       return json({
-        data: this.sessions.slice(0, limit).map(({ events: _, ...s }) => s),
+        data: this.sessions
+          .filter((s) => !this.unlisted.has(s.id))
+          .slice(0, limit)
+          .map(({ events: _, ...s }) => s),
       });
     }
     const file = /^\/v1\/code\/sessions\/([^/]+)\/file$/.exec(url.pathname);
@@ -500,6 +557,12 @@ class ClaudeAccount {
       return reply
         ? json(reply.body, reply.status)
         : json({ error: { reason: 'session_file_not_found' } }, 404);
+    }
+    if (url.pathname === '/api/organizations/org-acme/chat_conversations') {
+      if (this.conversationsStatus !== 200)
+        return json({}, this.conversationsStatus);
+      const limit = Number(url.searchParams.get('limit'));
+      return json(this.conversations.slice(0, limit));
     }
     const events = /^\/v1\/code\/sessions\/([^/]+)\/events$/.exec(url.pathname);
     if (events) {
@@ -1272,6 +1335,25 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
     expect(base.handleHitl).not.toHaveBeenCalled();
   });
 
+  it('only answers questions and declines approval cards under the default failOnApproval', async () => {
+    const desktop = adapter();
+    const session = await prepare(desktop);
+    const pendingQuestion = vi.fn(async () => undefined);
+    const options = {
+      deadlineAt: Date.now() + 60_000,
+      approveWriteTools: true,
+      pendingQuestion,
+    };
+    await desktop.handleHitl(options);
+    expect(base.handleHitl).toHaveBeenCalledWith({
+      ...options,
+      approveWriteTools: false,
+      questionsOnly: true,
+      declineApprovals: true,
+    });
+    await drive(session.dispose());
+  });
+
   it('uses automatic HITL only when the eval asks for approvals', async () => {
     const desktop = adapter({
       failOnApproval: false,
@@ -1330,17 +1412,12 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
     expect(account.permissions).toEqual(account.original);
   });
 
-  it('refuses to configure an account whose connected inventory cannot be read', async () => {
+  it('blocks every saved key of a connected connector whose inventory cannot be read, then restores it', async () => {
     account.servers.find((s) => s.uuid === 'srv-wiki')!.toolsStatus = 500;
-    await expect(
-      drive(
-        adapter().prepare({
-          evalConfig: { name: 'acme-1p', datasets: [], servers: [SERVER] },
-          env,
-        })
-      )
-    ).rejects.toThrow('Cannot configure Acme Wiki: Tool inventory HTTP 500');
-    expect(account.patches()).toEqual([]);
+    const session = await prepare(adapter());
+    expect(account.permissions['srv-wiki:stale_tool']).toBe(false);
+    await drive(session.dispose());
+    expect(account.permissions).toEqual(account.original);
     await expect(stat(journal())).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
@@ -1760,6 +1837,87 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
     return transcript;
   }
 
+  it('mirrors a unified Claude task that only its conversation lists, ahead of older Cowork tasks', async () => {
+    const desktop = adapter();
+    const startedAtMs = Date.now();
+    const session = await prepare(desktop);
+    // Ten older Cowork tasks fill a listing of ten on their own.
+    for (let index = 0; index < 10; index++)
+      account.sessions.push({
+        id: `cse_older${index}`,
+        created_at: now(-3_600_000),
+        last_event_at: now(-3_600_000),
+        events: [],
+      });
+    await drive(desktop.submit(PROMPT, { deadlineAt: Date.now() + 60_000 }));
+    account.sessions.push({
+      id: 'cse_unified1',
+      created_at: now(-1_000),
+      last_event_at: now(),
+      events: promptEvents({ tools: [SEARCH] }),
+    });
+    account.unlisted.add('cse_unified1');
+    account.conversations.unshift(
+      {
+        uuid: 'conv-plain',
+        name: 'Plain chat',
+        created_at: now(),
+        updated_at: now(),
+        workspace_session_id: null,
+      },
+      {
+        uuid: 'conv-1',
+        name: 'Launch plan',
+        created_at: now(-1_000),
+        updated_at: now(),
+        workspace_session_id: 'cse_unified1',
+      },
+      {
+        uuid: 'conv-old',
+        name: 'Old',
+        created_at: now(-3_600_000),
+        updated_at: now(-3_600_000),
+        workspace_session_id: 'cse_older0',
+      }
+    );
+    const transcript = await mirrored(desktop, startedAtMs);
+    expect(transcript.candidate.id).toBe('local_cse_unified1');
+    expect(transcript.binding).toEqual({ kind: 'exact-initial-prompt' });
+    await desktop.bindSession!(transcript);
+    expect(transcript.toolCalls).toMatchObject([]);
+    expect(
+      account.requests.some((r) => r.path.includes('cse_older0/events'))
+    ).toBe(false);
+    await drive(session.dispose());
+    expect(account.permissions).toEqual(account.original);
+  });
+
+  it('reports a failed conversation listing instead of missing unified tasks', async () => {
+    const desktop = adapter();
+    const startedAtMs = Date.now();
+    const session = await prepare(desktop);
+    account.conversationsStatus = 503;
+    await drive(desktop.submit(PROMPT, { deadlineAt: Date.now() + 60_000 }));
+    await pollMirrorUntil(
+      () =>
+        account.requests.some((request) =>
+          request.path.includes('/chat_conversations?')
+        ),
+      'the conversation listing'
+    );
+    expect(session.recordingError?.()).toBe(
+      'claude.ai the Cowork session list failed (503).'
+    );
+    account.conversationsStatus = 200;
+    const transcript = await finishTrial(
+      desktop,
+      promptEvents({ tools: [SEARCH] }),
+      startedAtMs
+    );
+    await desktop.bindSession!(transcript);
+    await drive(session.dispose());
+  });
+
   it.each(['list-error', 'omitted'] as const)(
     'keeps mirroring the bound task when the session list is %s, with task-specific diagnostics',
     async (mode) => {
@@ -1887,7 +2045,7 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
     await expect(stat(journal())).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('persists unbound intent before submit and never guesses an identity after a rejected submission', async () => {
+  it('persists unbound intent before submit, then binds the one session its prompt started after a rejected submission', async () => {
     base.reset = vi.fn(async () => {});
     base.submit.mockImplementationOnce(async () => {
       expect(JSON.parse(await readFile(journal(), 'utf8'))).toMatchObject({
@@ -1904,22 +2062,11 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
     ).rejects.toThrow('permission rejected');
     addTrial(promptEvents({ tools: [SEARCH] }));
     await pollMirror();
-    await expect(drive(session.dispose())).rejects.toThrow(/unbound/);
-    await expect(
-      drive(desktop.reset!({ deadlineAt: Date.now() + 1_000 }))
-    ).rejects.toThrow(/unbound/);
-    await expect(
-      drive(desktop.submit(PROMPT, { deadlineAt: Date.now() + 1_000 }))
-    ).rejects.toThrow(/unbound/);
-    await expect(drive(restoreClaudeAiConnectors(env))).rejects.toThrow(
-      /unbound/
-    );
+    // The one session since holds its prompt: it is the task, and it ended.
+    await drive(session.dispose());
     expect(base.submit).toHaveBeenCalledOnce();
-    expect(base.reset).not.toHaveBeenCalled();
-    expect(account.patches()).toHaveLength(1);
-    expect(
-      JSON.parse(await readFile(journal(), 'utf8')).pendingTask.sessionId
-    ).toBeUndefined();
+    expect(account.permissions).toEqual(account.original);
+    await expect(stat(journal())).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('refuses a similar-prompt fallback instead of binding the wrong cloud task', async () => {
@@ -2504,8 +2651,14 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       expect(await saved()).toMatchObject({
         pendingTask: { startedAt: expect.any(String) },
       });
-      const duplicate = await call({ method: 'beginTask', prompt: PROMPT });
-      expect(duplicate.ok).toBe(false);
+      // Another begin settles the first, which never reached claude.ai: it
+      // is released and its one retry begins. A third is not authorized.
+      expect((await call({ method: 'beginTask', prompt: PROMPT })).ok).toBe(
+        true
+      );
+      expect((await call({ method: 'beginTask', prompt: PROMPT })).ok).toBe(
+        false
+      );
       expect(host.commands).toEqual([]);
       await control.disconnect();
     });
@@ -2601,7 +2754,7 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       }
     );
 
-    it('retains pending-task journal and source lease after lost relay and deletion of the synthetic VM', async () => {
+    it('retains pending-task journal and source lease after lost relay and deletion of the synthetic VM, until recovery shows the task never started', async () => {
       const vm = await mkdtemp(join(tmpdir(), 'mst-disposable-vm-'));
       const { control, call } = await controller();
       expect((await call({ method: 'prepare' })).ok).toBe(true);
@@ -2622,10 +2775,11 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       await expect(controller()).rejects.toThrow(/locked/);
       await expect(drive(control.close())).rejects.toThrow(/relay was lost/);
       expect((await call({ method: 'restore' })).ok).toBe(false);
-      await expect(drive(restoreClaudeAiConnectors(env))).rejects.toThrow(
-        /unbound/
-      );
       expect(account.permissions).not.toEqual(account.original);
+      // No session started since it began: nothing was sent.
+      await drive(restoreClaudeAiConnectors(env));
+      expect(account.permissions).toEqual(account.original);
+      await expect(stat(journal())).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('serves output files only of sessions the source observed', async () => {
@@ -2664,7 +2818,7 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       await drive(control.close());
     });
 
-    it('keeps ownership even if no permission values changed before the lost submission', async () => {
+    it('keeps ownership even if no permission values changed before the lost submission, until recovery shows it never started', async () => {
       const initial = await controller();
       expect((await initial.call({ method: 'prepare' })).ok).toBe(true);
       const alreadyApplied = { ...account.permissions };
@@ -2679,11 +2833,10 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
         true
       );
       await control.disconnect();
-      await expect(drive(restoreClaudeAiConnectors(env))).rejects.toThrow(
-        /unbound/
-      );
       expect(await saved()).toHaveProperty('pendingTask');
       await expect(stat(leasePath())).resolves.toBeDefined();
+      await drive(restoreClaudeAiConnectors(env));
+      await expect(stat(journal())).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('binds only source-observed exact prompt/time and restores only after provider terminal evidence', async () => {
@@ -2753,6 +2906,67 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       expect(
         (await call({ method: 'bindTask', sessionId: 'cse_trial1' })).ok
       ).toBe(false);
+      expect((await saved()).pendingTask).not.toHaveProperty('sessionId');
+      await control.disconnect();
+    });
+
+    it('releases an unbound task that never reached claude.ai and authorizes its one retry', async () => {
+      const { control, call } = await controller();
+      await call({ method: 'prepare' });
+      await call({ method: 'beginTask', prompt: PROMPT });
+      // The worker's submit failed before sending: no session started since.
+      expect((await call({ method: 'settleTask' })).ok).toBe(true);
+      expect(await saved()).not.toHaveProperty('pendingTask');
+      // Its retry: the same prompt once more, and no attempt after that.
+      expect((await call({ method: 'beginTask', prompt: PROMPT })).ok).toBe(
+        true
+      );
+      const session = addTrial(promptEvents({ tools: [SEARCH] }));
+      expect(
+        (await call({ method: 'bindTask', sessionId: session.id })).ok
+      ).toBe(true);
+      expect((await call({ method: 'confirmTaskComplete' })).ok).toBe(true);
+      expect((await call({ method: 'beginTask', prompt: PROMPT })).ok).toBe(
+        false
+      );
+      expect((await call({ method: 'restore' })).ok).toBe(true);
+      await drive(control.close());
+      expect(account.permissions).toEqual(account.original);
+    });
+
+    it('binds an unbound task to the one session claude.ai shows for its prompt, then proves it complete', async () => {
+      const { control, call } = await controller();
+      await call({ method: 'prepare' });
+      await call({ method: 'beginTask', prompt: PROMPT });
+      // The submit went through, but the worker never learned its session.
+      addTrial(promptEvents({ tools: [SEARCH] }));
+      expect((await call({ method: 'settleTask' })).ok).toBe(true);
+      expect(await saved()).not.toHaveProperty('pendingTask');
+      expect(account.permissions).not.toEqual(account.original);
+      expect((await call({ method: 'restore' })).ok).toBe(true);
+      await drive(control.close());
+      expect(account.permissions).toEqual(account.original);
+    });
+
+    it('keeps the journal when an unbound task matches more than one session', async () => {
+      const { control, call } = await controller();
+      await call({ method: 'prepare' });
+      await call({ method: 'beginTask', prompt: PROMPT });
+      addTrial(promptEvents({ tools: [SEARCH] })).id = 'cse_first';
+      addTrial(promptEvents({ tools: [SEARCH] })).id = 'cse_second';
+      const settled = await call({ method: 'settleTask' });
+      expect(settled.ok).toBe(false);
+      // The worker gets no detail; the source logs why.
+      expect(
+        vi
+          .mocked(process.stderr.write)
+          .mock.calls.some((call) =>
+            String(call[0]).includes('2 session(s) started since it began')
+          )
+      ).toBe(true);
+      expect(await saved()).toMatchObject({
+        pendingTask: { startedAt: expect.any(String) },
+      });
       expect((await saved()).pendingTask).not.toHaveProperty('sessionId');
       await control.disconnect();
     });
@@ -2834,7 +3048,7 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       await expect(controller()).rejects.toThrow(/locked/);
     });
 
-    it('serializes concurrent begin/restore and retains unresolved task state', async () => {
+    it('serializes concurrent begin/restore, settling the begun task before restoring', async () => {
       const { control, call } = await controller();
       await call({ method: 'prepare' });
       const [begin, restore] = await Promise.all([
@@ -2842,9 +3056,10 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
         call({ method: 'restore' }),
       ]);
       expect(begin.ok).toBe(true);
-      expect(restore.ok).toBe(false);
-      expect(await saved()).toHaveProperty('pendingTask');
-      await control.disconnect();
+      // It never reached claude.ai, so it is released and restore proceeds.
+      expect(restore.ok).toBe(true);
+      await drive(control.close());
+      expect(account.permissions).toEqual(account.original);
     });
   });
 
@@ -3240,5 +3455,49 @@ describe('settling a task after its case', () => {
     await expect(
       settleTask(t.configuration, t.base, undefined, 1)
     ).rejects.toThrow(/task_not_stopped.*Stop did not take/s);
+  });
+});
+
+describe('settling a task from its claude.ai page', () => {
+  /** Runs the page program on visible buttons; returns its result and clicks. */
+  function settle(labels: readonly string[]) {
+    const clicked: string[] = [];
+    const buttons = labels.map((label) => ({
+      offsetParent: {},
+      disabled: false,
+      textContent: label,
+      getAttribute: () => null,
+      click: () => clicked.push(label),
+    }));
+    const page = vm.createContext({
+      document: { querySelectorAll: () => buttons },
+    });
+    const result: unknown = vm.runInContext(SETTLE_PROGRAM, page);
+    return { result, clicked };
+  }
+
+  it('declines a held tool approval, since it hides Stop, and never allows it', () => {
+    expect(settle(['DeclineEsc', 'Allow once⌘Enter'])).toEqual({
+      result: 'decline',
+      clicked: ['DeclineEsc'],
+    });
+  });
+
+  it('skips a question before anything else', () => {
+    expect(settle(['Skip', 'Decline', 'Stop response']).clicked).toEqual([
+      'Skip',
+    ]);
+  });
+
+  it('stops a running task with no hold', () => {
+    expect(settle(['Stop response']).clicked).toEqual(['Stop response']);
+  });
+
+  it('presses nothing it cannot name exactly once', () => {
+    expect(settle(['Allow once', 'Always allow'])).toEqual({
+      result: 'none',
+      clicked: [],
+    });
+    expect(settle(['Decline', 'Decline']).clicked).toEqual([]);
   });
 });

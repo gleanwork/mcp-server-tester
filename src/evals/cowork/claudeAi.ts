@@ -7,6 +7,11 @@
  * (`local_<id>.json` and `local_<id>/audit.jsonl`). Binding, HITL checks and
  * trace parsing then run unchanged.
  *
+ * claude.ai lists those sessions in two places: Cowork tasks under
+ * `product:cowork-remote`, and unified Claude conversations (chat and Cowork
+ * in one composer) by the workspace session each conversation names. MST
+ * reads both.
+ *
  * Claude Desktop refuses to start with a debugging switch, so MST cannot read
  * through the app's own sign-in.
  */
@@ -36,6 +41,7 @@ import {
   type CloudFileRead,
 } from './cloudOutputs.js';
 import type { CoworkDesktop } from './desktop.js';
+import { CoworkSetupMismatchError } from './interaction.js';
 import { parseClaudeTranscript } from './transcript.js';
 import { describeError } from '../../utils/describeError.js';
 import type { MCPConfig } from '../../config/mcpConfig.js';
@@ -249,13 +255,18 @@ async function reloadClaudePage(port: number): Promise<void> {
 
 /**
  * Runs in a claude.ai tab showing one Cowork task. Presses only Skip on an
- * open question, else Stop: never an option, approval, permission or send.
+ * open question, Decline on a pending tool approval, else Stop: never an
+ * option, an Allow, a permission grant or a send. A held approval hides Stop,
+ * and a built-in tool outside the connector policy (claude-code-remote's
+ * add_repo, say) can ask for one.
  */
-const SETTLE_PROGRAM = `(() => {
+export const SETTLE_PROGRAM = `(() => {
   const name = (b) => (b.getAttribute('aria-label') || b.textContent || '').trim();
   const buttons = [...document.querySelectorAll('button')].filter((b) => b.offsetParent !== null && !b.disabled);
   const skip = buttons.filter((b) => name(b) === 'Skip');
   if (skip.length === 1) { skip[0].click(); return 'skip'; }
+  const decline = buttons.filter((b) => /^Decline(\\s*Esc)?$/.test(name(b)));
+  if (decline.length === 1) { decline[0].click(); return 'decline'; }
   const stop = buttons.filter((b) => /^Stop( response| task)?$/i.test(name(b)));
   if (stop.length === 1) { stop[0].click(); return 'stop'; }
   return 'none';
@@ -264,8 +275,9 @@ const SETTLE_PROGRAM = `(() => {
 /**
  * Ends a bound Cowork task that has no terminal result, from claude.ai's own
  * task page in the Chrome on `port`, so recovery does not depend on the
- * desktop that ran it. A question holds the task and blocks Stop's interrupt,
- * so open questions are skipped first. Returns once the task's terminal
+ * desktop that ran it. A question or a tool approval holds the task and
+ * blocks Stop's interrupt, so open questions are skipped and approvals
+ * declined first. Returns once the task's terminal
  * result is proved; throws when it cannot be within the deadline.
  */
 async function settleCloudTaskInBrowser(
@@ -305,7 +317,8 @@ async function settleCloudTaskInBrowser(
           10_000
         ).catch(() => undefined);
         const pressed = reply?.result?.result?.value;
-        if (pressed === 'skip') skips++;
+        // Skip and Decline each release a hold; Stop needs time to land.
+        if (pressed === 'skip' || pressed === 'decline') skips++;
         if (pressed === 'stop') lastStop = Date.now();
       }
       await new Promise((resolve) => setTimeout(resolve, 5_000));
@@ -343,7 +356,21 @@ const PAGE_PROGRAM = `async ({ action, sessionId, limit, pageLimit, maxPages, pa
   if (action === 'list') {
     const r = await get('/v1/code/sessions?tags=' + encodeURIComponent('product:cowork-remote') + '&limit=' + limit);
     if (r.status !== 200) return { status: r.status };
-    return { status: 200, sessions: Array.isArray(r.body?.data) ? r.body.data.map((s) => ({ id: s.id, created_at: s.created_at, last_event_at: s.last_event_at, title: s.title })) : [] };
+    const sessions = Array.isArray(r.body?.data) ? r.body.data.map((s) => ({ id: s.id, created_at: s.created_at, last_event_at: s.last_event_at, title: s.title })) : [];
+    // Unified Claude runs a conversation's work in its workspace session, which
+    // the Cowork list leaves out; the conversation names it.
+    if (!org) return { status: 'no_active_organization' };
+    const chats = await get('/api/organizations/' + encodeURIComponent(decodeURIComponent(org)) + '/chat_conversations?limit=' + limit);
+    if (chats.status !== 200) return { status: chats.status };
+    if (!Array.isArray(chats.body)) return { status: 'malformed_conversations' };
+    for (const chat of chats.body) {
+      const id = chat?.workspace_session_id;
+      if (typeof id !== 'string' || sessions.some((s) => s.id === id)) continue;
+      sessions.push({ id, created_at: chat.created_at, last_event_at: chat.updated_at, title: chat.name });
+    }
+    const activity = (s) => { const t = Date.parse(s.last_event_at ?? s.created_at ?? ''); return Number.isFinite(t) ? t : 0; };
+    sessions.sort((a, b) => activity(b) - activity(a));
+    return { status: 200, sessions: sessions.slice(0, limit) };
   }
   if (['permissions', 'connectors', 'patch-permissions'].includes(action)) {
     if (!org) return preflightRejection('no_active_organization');
@@ -509,6 +536,11 @@ function requireOk(result: PageResult, what: string): void {
   throw new Error(`claude.ai ${what} failed (${result.status}).`);
 }
 
+/**
+ * The account's most recently active cloud task sessions, newest first, at
+ * most `limit`: Cowork tasks and unified Claude conversations' workspace
+ * sessions alike, which claude.ai lists in two places.
+ */
 export async function listCloudSessions(
   port: number,
   limit = 10
@@ -649,7 +681,18 @@ function cloudInitialEvent(
   });
 }
 
-/** The prompt Cowork sent the model: its first client-sent user message. */
+/**
+ * A text block that is wholly app-added context. Unified Claude sends the
+ * user's timezone this way before the prompt ("<system-reminder>The user's
+ * timezone is UTC…</system-reminder>"); it is not what the user typed.
+ */
+const SYSTEM_REMINDER =
+  /^\s*<system-reminder>(?:(?!<\/system-reminder>)[\s\S])*<\/system-reminder>\s*$/;
+
+/**
+ * The prompt Cowork sent the model: its first client-sent user message,
+ * without text blocks the app adds wholly as system reminders.
+ */
 export function cloudInitialMessage(
   events: readonly CloudSessionEvent[]
 ): string | undefined {
@@ -661,6 +704,7 @@ export function cloudInitialMessage(
       .map(asRecord)
       .filter((item) => item?.type === 'text' && typeof item.text === 'string')
       .map((item) => item!.text as string)
+      .filter((text) => !SYSTEM_REMINDER.test(text))
       .join('\n');
   return undefined;
 }
@@ -922,7 +966,32 @@ export function cloudConnectorIO(port: () => number): CloudConnectorIO {
       patchCloudPermissions(port(), identity, patch, expected),
     assertTaskComplete: (task) => assertCloudTaskComplete(port(), task),
     settleTask: (task) => settleCloudTaskInBrowser(port(), task),
+    findTaskSessions: (sinceMs) => cloudSessionsSince(port(), sinceMs),
   };
+}
+
+/** Sessions whose first prompt claude.ai shows at or after `sinceMs`. */
+async function cloudSessionsSince(
+  port: number,
+  sinceMs: number
+): Promise<Array<{ sessionId: string; initialMessage: string }>> {
+  const found: Array<{ sessionId: string; initialMessage: string }> = [];
+  for (const session of (await listCloudSessions(port, 10)).slice(0, 10)) {
+    if (!/^cse_[0-9A-Za-z_]+$/.test(session.id)) continue;
+    // One provably idle since before then can't have started since.
+    const activity = Date.parse(
+      session.last_event_at ?? session.created_at ?? ''
+    );
+    if (Number.isFinite(activity) && activity < sinceMs - 5_000) continue;
+    const events = await fetchCloudEvents(port, session.id);
+    const metadata = cloudTrialMetadata(session, events, sinceMs);
+    if (metadata)
+      found.push({
+        sessionId: session.id,
+        initialMessage: metadata.initialMessage,
+      });
+  }
+  return found;
 }
 
 /**
@@ -1159,6 +1228,16 @@ export function coworkClaudeAi(
             await control.call({ method: 'settleTask' });
           },
         };
+        // Claude's page loaded before source control wrote this batch's
+        // connector settings, and each new chat takes them from the page's
+        // copy of the account: without a fresh load, its tasks get the
+        // previous settings' connectors. dispose restores the settings if it
+        // fails.
+        if (!linuxSession?.refreshAccount)
+          throw new Error(
+            "First-party Linux Cowork can't make Claude load the batch's connector settings."
+          );
+        await linuxSession.refreshAccount();
         await rm(dir, { recursive: true, force: true });
         await mkdir(dir, { recursive: true, mode: 0o700 });
         mirror = mirrorCloudSessions({
@@ -1314,7 +1393,7 @@ export function coworkClaudeAi(
       // Record intent before any UI action that might create a cloud task.
       // Even a rejected/timed-out submit stays unbound until proven otherwise.
       submittedPrompt = query;
-      await configuration.beginTask();
+      await configuration.beginTask(query);
       mirror?.bindSession(undefined);
       if (process.platform === 'darwin') {
         await run('/usr/bin/open', [NEW_COWORK_TASK_URL]);
@@ -1359,19 +1438,34 @@ export function coworkClaudeAi(
           { mode: 0o600 }
         );
       let settingsVerified = false;
-      try {
-        await configuration.verify();
-        settingsVerified = true;
-        const audit = await readFile(
-          join(transcript.candidate.sessionDir, 'audit.jsonl'),
-          'utf8'
-        );
-        const events = audit
+      const auditEvents = async () =>
+        (
+          await readFile(
+            join(transcript.candidate.sessionDir, 'audit.jsonl'),
+            'utf8'
+          )
+        )
           .split('\n')
           .filter(Boolean)
           .map((line) => ({
             payload: JSON.parse(line) as Record<string, unknown>,
           }));
+      try {
+        try {
+          await configuration.verify();
+        } catch (error) {
+          // A Linux worker's source checks these same events, and its error
+          // arrives only as text. A mismatch found here keeps its type, so
+          // the case ends as an infrastructure failure.
+          const local = await auditEvents()
+            .then((events) => {
+              verifyCloudConnectorEvents(configuration!.plan, events);
+            })
+            .catch((localError: unknown) => localError);
+          throw local instanceof CoworkSetupMismatchError ? local : error;
+        }
+        settingsVerified = true;
+        const events = await auditEvents();
         const result = verifyCloudConnectorEvents(configuration.plan, events);
         await save({ ...result, settingsVerified, verification: 'passed' });
       } catch (error) {
@@ -1387,7 +1481,10 @@ export function coworkClaudeAi(
     // policy asks for them; anything else fails closed. A clarifying
     // question is not an approval: where the platform can answer it (Linux,
     // `clarifyingQuestions: first-option`), it takes its first option even
-    // under a fail-on-approval policy, so the task doesn't wait forever.
+    // under a fail-on-approval policy, so the task doesn't wait forever. An
+    // approval card there is declined, never allowed: the held call doesn't
+    // run, and the task goes on without it (verify still fails a connector
+    // tool's prompt; a Claude session server's, like add_repo, is recorded).
     handleHitl: (options) =>
       !configuration
         ? Promise.resolve({ status: 'hitl_checked' as const, action_count: 0 })
@@ -1398,6 +1495,7 @@ export function coworkClaudeAi(
                 ...options,
                 approveWriteTools: false,
                 questionsOnly: true,
+                declineApprovals: true,
               })
             : Promise.resolve({
                 status: 'hitl_checked' as const,

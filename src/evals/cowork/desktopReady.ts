@@ -123,16 +123,19 @@ export async function desktopReady(
     while (now() < deadline) {
       const nodes = await desktop.nodes().catch(() => undefined);
       if (nodes) {
+        // The notice can come back after a restart, over a prompt that's
+        // already on the bus: the prompt counts only once it's gone.
+        const notice = nodes.some((node) =>
+          text(node).toLowerCase().includes(GATEWAY_NOTICE)
+        );
         if (
+          !notice &&
           nodes.some(
             (node) =>
               node.role === 'entry' && text(node).toLowerCase().includes(PROMPT)
           )
         )
           return true;
-        const notice = nodes.some((node) =>
-          text(node).toLowerCase().includes(GATEWAY_NOTICE)
-        );
         const target = button(nodes, 'Continue');
         if (notice && !clicked && target)
           clicked = await desktop.press(target).catch(() => false);

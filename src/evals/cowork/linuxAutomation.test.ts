@@ -57,6 +57,11 @@ describe('which transport Cowork on Linux connects through', () => {
     // Cowork's links are the same over either transport.
     await connected.openCowork();
     expect(ui.openLink).toHaveBeenCalledWith(
+      'claude://claude.ai/new',
+      'open_cowork_failed'
+    );
+    await connected.openClassicCowork();
+    expect(ui.openLink).toHaveBeenLastCalledWith(
       'claude://cowork/new',
       'open_cowork_failed'
     );
