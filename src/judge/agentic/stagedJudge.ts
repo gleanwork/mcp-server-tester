@@ -7,8 +7,8 @@
  * workspace; its prompt is built from bundle files, text and JSON, and can
  * quote what earlier stages answered. Stages whose dependencies are done run
  * in parallel. The judge's preference comes from verdict stages, each
- * answering `{ "preferred": "A" | "B" | "tie", "gap_score": 0-5 }` about
- * slots A and B.
+ * answering `{ "preferred": "A" | "B" | "tie", "magnitude": 0-5 }` about
+ * slots A and B (`gap_score` is the older name of `magnitude`).
  *
  * So a judge written and maintained elsewhere (say, a team's production judge
  * as prompt files) runs in MST without being reimplemented: a plugin builds the
@@ -239,8 +239,9 @@ function absoluteScore(raw: Record<string, unknown>, key: string): number {
 
 /**
  * A verdict from a stage's JSON answer: `preferred` A, B or tie and
- * `gap_score` 0-5 (or both `absolute_score_a`/`_b` 0-10, whose difference
- * maps to the gap). A tie must have gap 0.
+ * `magnitude` 0-5, or `gap_score`, its older name (or, with neither, both
+ * `absolute_score_a`/`_b` 0-10, whose difference maps to the gap). An answer
+ * with both `magnitude` and `gap_score` is refused. A tie must have gap 0.
  */
 export function parseSlotVerdict(
   raw: Record<string, unknown>,
@@ -256,8 +257,19 @@ export function parseSlotVerdict(
     throw new Error(
       'absolute_score_a and absolute_score_b must be provided together'
     );
+  if (raw.magnitude !== undefined && raw.gap_score !== undefined)
+    throw new Error(
+      'magnitude and gap_score name the same value: give one, not both'
+    );
+  const field =
+    raw.magnitude !== undefined
+      ? 'magnitude'
+      : raw.gap_score !== undefined
+        ? 'gap_score'
+        : null;
+  const label = field ?? 'magnitude (or gap_score)';
   let gap: number;
-  if (raw.gap_score === undefined && hasA) {
+  if (field === null && hasA) {
     gap =
       (Math.abs(
         absoluteScore(raw, 'absolute_score_a') -
@@ -266,14 +278,15 @@ export function parseSlotVerdict(
         MAX_GAP) /
       10;
   } else {
-    if (typeof raw.gap_score !== 'number' || !Number.isFinite(raw.gap_score))
-      throw new Error('gap_score must be a number from 0 to 5');
-    gap = raw.gap_score;
+    const value = field === null ? undefined : raw[field];
+    if (typeof value !== 'number' || !Number.isFinite(value))
+      throw new Error(`${label} must be a number from 0 to 5`);
+    gap = value;
     if (gap < 0 || gap > MAX_GAP)
-      throw new Error('gap_score must be a number from 0 to 5');
+      throw new Error(`${label} must be a number from 0 to 5`);
   }
   if (preferred === 'tie' && gap !== 0)
-    throw new Error('tie verdict must use gap_score 0');
+    throw new Error(`tie verdict must use ${label} 0`);
   const candidateSlot = aIsCandidate ? 'a' : 'b';
   const advantage =
     preferred === 'tie' ? 0 : preferred === candidateSlot ? gap : -gap;
