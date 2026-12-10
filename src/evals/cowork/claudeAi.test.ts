@@ -196,6 +196,14 @@ describe('claude.ai session adapter', () => {
         { type: 'text', text: PROMPT },
       ])
     ).toBe(PROMPT);
+    // A chat linked to a computer gets blocks of several reminders.
+    expect(
+      sent([
+        { type: 'text', text: reminder },
+        { type: 'text', text: `${reminder}\n${reminder}` },
+        { type: 'text', text: PROMPT },
+      ])
+    ).toBe(PROMPT);
     // Text the user typed around a reminder is still the user's prompt.
     expect(sent([{ type: 'text', text: `${reminder} ${PROMPT}` }])).toBe(
       `${reminder} ${PROMPT}`
