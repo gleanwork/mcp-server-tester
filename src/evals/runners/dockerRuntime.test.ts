@@ -326,7 +326,10 @@ describe('in-process Docker runtime preparation (external CLI stand-in)', () => 
       ]);
       expect(runArgs).toContain('mst.run=runtime-test');
       expect(runArgs).toContain(`mst.owner.pid=${process.pid}`);
-      expect(runArgs).toContain('/run/mst:mode=0755');
+      // Cowork runs Claude Code from its home on the tmpfs.
+      expect(runArgs).toContain(
+        client === 'cowork' ? '/run/mst:mode=0755,exec' : '/run/mst:mode=0755'
+      );
       expect(runArgs).not.toContain('--privileged');
       if (client === 'cowork') {
         expect(runArgs).toContain('/dev/kvm');

@@ -432,15 +432,25 @@ and a new configured run, in any of these cases:
 
 - A permission write has an unknown or in-flight outcome. This holds even if a
   later read matches the original value. There is no force option.
-- MST persisted the intent to submit a task, but no session is bound to it, or
-  the bound session cannot be read.
+- MST persisted the intent to submit a task and no session is bound to it,
+  but claude.ai shows a session started since that MST cannot identify as the
+  task (below), or the bound session cannot be read.
 - The bound session has no authoritative terminal state. Quitting Claude Desktop
   does not prove that a cloud task stopped.
 - The account or organization differs, or a concurrent edit changed a value.
 
-If an excluded connector cannot list its tools, preparation aborts. Checking a
-task afterward is not a security boundary against a connector that changes its
-tool inventory while the task runs.
+A task MST began but never bound (its submit failed, or the worker lost its
+session ID) is resolved from claude.ai, by the run, `restore` and recovery
+alike, once a minute has passed since it began. If no session started since,
+nothing was sent, and MST releases it. If exactly one did and its first prompt
+matches the SHA-256 of the task's prompt that the journal records, it is the
+task, and MST proves it finished as for any bound task. Anything else keeps the
+journal.
+
+If an excluded connector cannot list its tools, MST blocks every permission key
+the account has saved for it, and a trial fails if any of its tools reaches the
+session. Checking a task afterward is not a security boundary against a
+connector that changes its tool inventory while the task runs.
 
 #### Recover connector settings
 
@@ -1023,7 +1033,11 @@ question. If the planner can't conclude the app is idle, MST quits and relaunche
 Claude Desktop instead, which stops whatever was running; the session's settings
 and MCP servers stay installed. Only if that fails too is the reset a failure. The next case takes its own
 session snapshot, so a late session from the failed case cannot be attributed to
-it. If the reset fails, the remaining cases are not submitted, and the same
+it. A case that failed because of the app or the account control, a failure
+`mst run --resume` would collect again, is reset and run once more in the
+batch: only that attempt is reported, and its telemetry's `retriedAfter` keeps
+the first failure. A failure that is the trial's own result is not retried. If
+the reset fails, the remaining cases are not submitted, and the same
 happens after three failed cases in a row: a reset can succeed and still leave a
 desktop that every case fails on. Per-case snapshots distinguish
 repeated identical prompts. Use a dedicated desktop: do not manually create or

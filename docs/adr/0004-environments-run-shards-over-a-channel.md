@@ -25,10 +25,11 @@ The design ([`docs/design/README.md`](https://github.com/gleanwork/mcp-server-te
   - The worker never resolves a dataset or runs a judge, so it needs no dataset or judge plugins and no judge credentials.
 - **The worker and the coordinator speak `mst.shard/v1`**, one JSON object per line.
   - The worker writes to stdout: `hello` (its MST version, image digest and client version), `need-tokens`, `trial` (a trace was written), `heartbeat`, and `done` (counts, and whether clean-up worked).
-  - The coordinator writes `tokens` and `cancel` to stdin.
+  - The coordinator writes `tokens`, `cancel` and `heartbeat` to stdin.
   - Before each trial, the worker sends `acquire` and waits for `granted`, so the coordinator can hold trials to the eval config's `limits` per provider and per server across every shard. The trial's `trial` message gives the room back.
   - A version mismatch fails the shard at `hello`, before any prompt.
   - A heartbeat tells a slow case from a dead channel. Each case keeps its own deadline.
+  - Heartbeats go both ways: one direction of a `docker exec` stream can stop delivering while the other still does. A worker that hears nothing from the coordinator for 60 s stops waiting for `granted`, and records the trials it hasn't sent as not sent, so they run on another machine (ADR 0018).
 - **Tokens travel only over stdin.** The worker writes them only to tmpfs (`/run/mst/tokens`, mode 0700), never to the bundle, the image, argv or a trace. Refresh grants stay with the coordinator, and a worker asks for new tokens before its tokens expire.
 - **A shard holds whole cases.** Trials are split by `hash(caseId) mod N`, and a case's variants and trials all go to one shard, so each paired comparison runs on one machine, minutes apart.
   - A worker writes each trial's trace as soon as the trial finishes.

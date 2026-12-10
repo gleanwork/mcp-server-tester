@@ -112,6 +112,8 @@ export const CoworkCloudPreparationSchema = z
         allowedTools: z.array(z.string()),
         blockedTools: z.array(z.string()),
         managedServers: z.array(z.string()),
+        // A source from before this field blocked no uninventoried server.
+        uninventoriedServers: z.array(z.string()).default([]),
         serverDisplayNames: z.record(z.string(), z.string()),
         failOnApproval: z.boolean(),
         // A source from before this setting sends none; it checked strictly.

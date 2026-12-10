@@ -49,6 +49,16 @@ class AccountUi implements LinuxUi {
     ),
   ];
   start = node('start', 'Start task');
+  send = node('send', 'Send message');
+  /**
+   * Classic Cowork shows a Chat | Cowork switch and starts a task; unified
+   * Claude has no switch and sends a message.
+   */
+  layout: 'classic' | 'unified' = 'classic';
+  /** What `claude://claude.ai/new` shows; unset leaves the screen as it is. */
+  opens?: 'unified' | 'classic chat';
+  /** Navigation never changes the mode on screen. */
+  stuck = false;
   menu = false;
   prompt = '';
   actions: string[] = [];
@@ -63,14 +73,14 @@ class AccountUi implements LinuxUi {
   async snapshot(): Promise<readonly LinuxUiNode[]> {
     this.scans += 1;
     this.onSnapshot?.();
+    const classic = this.layout === 'classic';
     return [
-      this.cowork,
-      this.chat,
+      ...(classic ? [this.cowork, this.chat] : []),
       this.entry,
       this.model,
       ...this.extra,
       ...(this.menu ? this.options : []),
-      ...(this.prompt ? [this.start] : []),
+      ...(this.prompt ? [classic ? this.start : this.send] : []),
     ].map((n) => ({ ...n }));
   }
   async readText(): Promise<string> {
@@ -78,6 +88,21 @@ class AccountUi implements LinuxUi {
   }
   async openCowork(): Promise<void> {
     this.actions.push('open cowork');
+    if (this.opens === 'unified') this.layout = 'unified';
+    if (this.opens === 'classic chat') {
+      this.layout = 'classic';
+      this.cowork.selected = false;
+      this.chat.selected = true;
+    }
+    if (!this.keepDraft) this.prompt = '';
+  }
+  async openClassicCowork(): Promise<void> {
+    this.actions.push('open classic cowork');
+    if (!this.stuck) {
+      this.layout = 'classic';
+      this.cowork.selected = true;
+      this.chat.selected = false;
+    }
     if (!this.keepDraft) this.prompt = '';
   }
   async openBlankManagedTask(): Promise<void> {
@@ -99,6 +124,7 @@ class AccountUi implements LinuxUi {
   async reveal(): Promise<void> {
     this.actions.push('reveal');
     this.start.showing = true;
+    this.send.showing = true;
   }
   async paste(_entry: LinuxUiNode, text: string): Promise<void> {
     this.actions.push('paste');
@@ -240,18 +266,98 @@ describe('first-party Linux workflow', () => {
       if (kind === 'chat') {
         ui.cowork.selected = false;
         ui.chat.selected = true;
+        ui.stuck = true;
       } else {
         ui.prompt = 'existing draft';
         ui.keepDraft = true;
       }
       expect(await submit(ui)).toMatchObject({
         status: 'failed',
-        action_count: 1,
-        duration_ms: 10_000,
+        error: 'first_party_cowork_not_ready',
+        action_count: 2,
+        duration_ms: 20_000,
       });
-      expect(ui.actions).toEqual(['open cowork']);
+      // The classic screen is tried once; neither link is retried.
+      expect(ui.actions).toEqual(['open cowork', 'open classic cowork']);
     }
   );
+
+  it('submits unified Claude with Send message, never Start task', async () => {
+    const ui = new AccountUi();
+    ui.opens = 'unified';
+    expect(await submit(ui)).toEqual({
+      status: 'submitted',
+      action_count: 5,
+      duration_ms: 0,
+    });
+    expect(ui.actions).toEqual([
+      'open cowork',
+      'Model: Opus 5.5 Medium',
+      'Sonnet 5.5 Most efficient for simpler tasks',
+      'paste',
+      'Send message',
+    ]);
+  });
+
+  it('probes and resets to an empty unified composer', async () => {
+    const ui = new AccountUi();
+    ui.layout = 'unified';
+    expect(await run('probe', ui)).toMatchObject({ status: 'ready' });
+    ui.prompt = 'earlier draft';
+    ui.opens = 'unified';
+    expect(await run('reset', ui)).toMatchObject({
+      status: 'ready',
+      action_count: 1,
+    });
+    expect(ui.actions).toEqual(['open cowork']);
+    expect(ui.prompt).toBe('');
+  });
+
+  it('never submits unified Claude through a Start task control', async () => {
+    const ui = new AccountUi();
+    ui.model.name = 'Model: Sonnet 5.5 Medium';
+    ui.opens = 'unified';
+    ui.send.name = 'Send';
+    ui.extra.push(
+      node('stray-start', 'Start task', 'button', { showing: false })
+    );
+    expect(await submit(ui, 'query', 3)).toMatchObject({
+      status: 'failed',
+      error: 'submission_control_missing',
+    });
+    expect(ui.actions).toEqual(['open cowork', 'paste']);
+  });
+
+  it('falls back to the classic Cowork screen once when claude.ai/new shows plain chat', async () => {
+    const ui = new AccountUi();
+    ui.model.name = 'Model: Sonnet 5.5 Medium';
+    ui.opens = 'classic chat';
+    expect(await submit(ui, 'query', 4)).toEqual({
+      status: 'submitted',
+      action_count: 4,
+      duration_ms: 10_000,
+    });
+    expect(ui.actions).toEqual([
+      'open cowork',
+      'open classic cowork',
+      'paste',
+      'Start task',
+    ]);
+  });
+
+  it('refuses to submit when the composer changes between unified and classic', async () => {
+    const ui = new AccountUi();
+    ui.model.name = 'Model: Sonnet 5.5 Medium';
+    ui.opens = 'unified';
+    ui.afterPaste = () => {
+      ui.layout = 'classic';
+    };
+    expect(await submit(ui, 'query', 3)).toMatchObject({
+      status: 'failed',
+      error: 'composer_changed_before_submit',
+    });
+    expect(ui.actions).toEqual(['open cowork', 'paste']);
+  });
 
   it('waits read-only for asynchronous Cowork navigation', async () => {
     const ui = new AccountUi();
@@ -575,10 +681,10 @@ describe('first-party Linux workflow', () => {
     expect(await submit(ui)).toEqual({
       status: 'failed',
       error: 'first_party_cowork_not_ready',
-      action_count: 1,
-      duration_ms: 10_000,
+      action_count: 2,
+      duration_ms: 20_000,
     });
-    expect(ui.actions).toEqual(['open cowork']);
+    expect(ui.actions).toEqual(['open cowork', 'open classic cowork']);
   });
 
   it('bounds a hung native submission and still counts the one uncertain attempt', async () => {
@@ -733,6 +839,43 @@ describe('account approval policy', () => {
       status: 'hitl_checked',
       action_count: 0,
     });
+    expect(ui.actions).toEqual([]);
+  });
+});
+
+function approvalUi(buttons: readonly string[]): AccountUi {
+  const ui = new AccountUi();
+  ui.extra = [
+    node('app', 'Claude', 'application'),
+    node('card', 'Permission request: Add Repo', 'panel', { parentId: 'app' }),
+    ...buttons.map((name, index) =>
+      node(`button-${index}`, name, 'button', { parentId: 'card' })
+    ),
+  ];
+  return ui;
+}
+
+describe('account approval decline', () => {
+  it('presses only Decline on the one approval card', async () => {
+    const ui = approvalUi(['Decline', 'Always allow', 'Allow once']);
+    expect(await run('decline', ui)).toMatchObject({
+      status: 'hitl_checked',
+      denied: 'approval',
+      action_count: 1,
+    });
+    expect(ui.actions).toEqual(['Decline']);
+  });
+
+  it.each([
+    ['no card', []],
+    ['a Decline without Allow once', ['Decline']],
+    ['an Allow once without Decline', ['Always allow', 'Allow once']],
+    ['two cards', ['Decline', 'Allow once', 'Decline', 'Allow once']],
+  ])('acts on nothing with %s', async (_name, buttons) => {
+    const ui = approvalUi(buttons);
+    const receipt = await run('decline', ui);
+    expect(receipt).toMatchObject({ status: 'hitl_checked', action_count: 0 });
+    expect(receipt).not.toHaveProperty('denied');
     expect(ui.actions).toEqual([]);
   });
 });

@@ -30,6 +30,12 @@ export interface CoworkDriverOptions {
    * question must still not stall the task.
    */
   questionsOnly?: boolean;
+  /**
+   * With `questionsOnly`: decline every approval card the task opens. Only
+   * Decline is pressed, never an Allow; a policy that allows no approval
+   * keeps the held call from running, and the task goes on without it.
+   */
+  declineApprovals?: boolean;
 }
 
 /** An unanswered AskUserQuestion, as the model asked it. */
@@ -89,6 +95,11 @@ export interface SemanticDesktopTelemetry {
    * (`coworkSetup.clarifyingQuestions: "first-option"`).
    */
   questions_answered?: number;
+  /**
+   * Approval cards HITL declined under a policy that allows no approval, so
+   * the held tool call never ran (claude-code-remote's add_repo, say).
+   */
+  approvals_declined?: number;
   planner: { status: 'not-applicable' };
   cost: { status: 'not-applicable' };
 }
@@ -142,6 +153,14 @@ export class CoworkHitlError extends CoworkDriverError {
     super(message, telemetry);
   }
 }
+
+/**
+ * The task ran without the setup MST prepared for it: its session exposed
+ * connector tools the batch blocks, or lacked ones it allows. The model never
+ * saw the case's configuration, so the attempt is an infrastructure failure,
+ * not a trial.
+ */
+export class CoworkSetupMismatchError extends Error {}
 
 /** The native task asked the user a question; nothing headless can answer it. */
 export class CoworkUserQuestionError extends CoworkDriverError {

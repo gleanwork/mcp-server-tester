@@ -16,6 +16,7 @@ import {
   collectClientBatch,
   openDesktopSession,
   requireIdenticalClientSettings,
+  retriesTrials,
   type DesktopCaseOutcome,
   type DesktopClientAdapter,
   type DesktopContinuation,
@@ -55,6 +56,7 @@ import {
   CoworkApprovalRequiredError,
   CoworkDriverError,
   CoworkHitlError,
+  CoworkSetupMismatchError,
   type CoworkDriverTelemetry,
 } from './cowork/interaction.js';
 import { mcpServerLabel, type MCPConfig } from '../config/mcpConfig.js';
@@ -1101,11 +1103,16 @@ async function desktopAdapter(
         const reason = hitlStopped
           ? `${message} The HITL check had stopped: ${hitlError ?? hitlWarning}`
           : message;
+        // The task ran without its prepared connectors: the model never got
+        // the case's setup, so it isn't a trial. Running it again gets the
+        // same setup until the cause is fixed.
         const ending = lostSession
           ? infrastructureEnding('client-app', message)
-          : hitlStopped
-            ? computerUseEnding(hitlFailure, reason)
-            : undefined;
+          : error instanceof CoworkSetupMismatchError
+            ? infrastructureEnding('setup', message, false)
+            : hitlStopped
+              ? computerUseEnding(hitlFailure, reason)
+              : undefined;
         result = { ...result, error: reason, ...(ending ? { ending } : {}) };
         if (Date.now() >= deadlineAt) {
           // Past the deadline the task may still be running: keep what
@@ -1352,6 +1359,6 @@ export function createCoworkClient(platform?: CoworkDesktop): ClientDefinition {
       )[0]!;
     },
   });
-  return definition;
+  return retriesTrials(definition);
 }
 export const COWORK_CLIENT = createCoworkClient();

@@ -32,6 +32,8 @@ export interface ShardChannelOptions {
   silenceMs?: number;
   /** How long a cancelled worker has to finish before it's killed. Default 30 s. */
   cancelGraceMs?: number;
+  /** How often the coordinator tells the worker it's there. Default 15 s. */
+  heartbeatMs?: number;
 }
 
 /** A push-based async iterable: the worker's stdin. */
@@ -158,6 +160,12 @@ export async function runShardOverChannel(
     );
   };
 
+  // The worker's side of the silence check: a lost stdin stream would
+  // otherwise leave it waiting for a grant forever.
+  const heartbeat = setInterval(
+    () => send({ type: 'heartbeat', at: new Date().toISOString() }),
+    options.heartbeatMs ?? 15_000
+  );
   try {
     listen();
     for await (const line of lines(run.stdout)) {
@@ -230,6 +238,7 @@ export async function runShardOverChannel(
     fail(error instanceof Error ? error.message : String(error));
   } finally {
     clearTimeout(silence);
+    clearInterval(heartbeat);
     stdin.close();
     signal.removeEventListener('abort', onAbort);
   }

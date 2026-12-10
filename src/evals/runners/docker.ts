@@ -330,8 +330,11 @@ export function dockerRunArgs(options: {
     '--security-opt',
     `seccomp=${options.seccompProfile}`,
     // The session, the worker's tokens and the inference token: memory only.
+    // Executable, unlike Docker's default tmpfs: a signed-in Claude Desktop
+    // installs and runs Claude Code from the home directory on it, and on a
+    // noexec mount reports "Claude Code's files are missing or damaged".
     '--tmpfs',
-    '/run/mst:mode=0755',
+    '/run/mst:mode=0755,exec',
     '--shm-size',
     '1g',
     ...(options.inference

@@ -43,9 +43,18 @@ describe('coworkUi', () => {
     expect(desktop.openLink).not.toHaveBeenCalled();
   });
 
-  it("opens Cowork with Claude's link", async () => {
+  it("opens a new task with Claude's unified new-conversation link", async () => {
     const desktop = transport();
     await coworkUi(desktop).openCowork();
+    expect(desktop.openLink).toHaveBeenCalledExactlyOnceWith(
+      'claude://claude.ai/new',
+      'open_cowork_failed'
+    );
+  });
+
+  it("opens the classic Cowork screen with Claude's Cowork link", async () => {
+    const desktop = transport();
+    await coworkUi(desktop).openClassicCowork();
     expect(desktop.openLink).toHaveBeenCalledExactlyOnceWith(
       'claude://cowork/new',
       'open_cowork_failed'

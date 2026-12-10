@@ -43,6 +43,12 @@ export interface CoworkDesktop {
      * that needs no planner. macOS only.
      */
     restart?(): Promise<void>;
+    /**
+     * Makes claude.ai read the account's current settings, after source
+     * control wrote a batch's connector settings. First-party Linux only;
+     * never a reset.
+     */
+    refreshAccount?(): Promise<void>;
     /** Exact prompt-free reads in the managed Linux worker's verified settings. */
     readPolicies?: LinuxReadPolicies;
     /** A final, verified recovery for a failed reset on a desktop we own. */

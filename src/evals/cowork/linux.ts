@@ -151,6 +151,8 @@ interface Receipt {
   scanIncomplete?: boolean;
   /** HITL denied the task's request for a folder of the user's computer. */
   deniedFolderRequest?: boolean;
+  /** HITL declined the task's approval card. */
+  declinedApproval?: boolean;
   /** The answer pass picked a question's first option, or advanced its page. */
   answered?: boolean;
 }
@@ -518,6 +520,7 @@ function telemetry(
     incompleteScans: number;
     folderRequestsDenied: number;
     questionsAnswered?: number;
+    approvalsDeclined?: number;
   } = {
     incompleteScans: 0,
     folderRequestsDenied: 0,
@@ -535,6 +538,9 @@ function telemetry(
       : {}),
     ...(hitl.questionsAnswered
       ? { questions_answered: hitl.questionsAnswered }
+      : {}),
+    ...(hitl.approvalsDeclined
+      ? { approvals_declined: hitl.approvalsDeclined }
       : {}),
     planner: { status: 'not-applicable' },
     cost: { status: 'not-applicable' },
@@ -568,6 +574,7 @@ function receipt(stdout: string): Receipt | undefined {
           : undefined,
       ...(r.scan === 'incomplete' ? { scanIncomplete: true } : {}),
       ...(r.denied === 'folder_request' ? { deniedFolderRequest: true } : {}),
+      ...(r.denied === 'approval' ? { declinedApproval: true } : {}),
       ...(r.answered === 'option' || r.answered === 'advance'
         ? { answered: true }
         : {}),
@@ -610,7 +617,15 @@ async function resetManagedCowork(options: CoworkDriverOptions): Promise<void> {
 }
 
 async function execute(
-  mode: 'probe' | 'reset' | 'submit' | 'hitl' | 'answer' | 'stop' | 'diagnose',
+  mode:
+    | 'probe'
+    | 'reset'
+    | 'submit'
+    | 'hitl'
+    | 'answer'
+    | 'decline'
+    | 'stop'
+    | 'diagnose',
   payload: object,
   options: CoworkDriverOptions,
   driverMode: LinuxCoworkMode = 'third-party'
@@ -1348,6 +1363,9 @@ const coworkLinuxThirdParty: CoworkDesktop = {
 /** Compatibility name: always the managed third-party adapter. */
 export const coworkLinux = coworkLinuxThirdParty;
 
+/** How often HITL looks for an approval card to decline. */
+const DECLINE_SCAN_INTERVAL_MS = 3_000;
+
 async function handleLinuxHitl(
   options: CoworkDriverOptions,
   driverMode: LinuxCoworkMode
@@ -1362,7 +1380,9 @@ async function handleLinuxHitl(
     incompleteScans: 0,
     folderRequestsDenied: 0,
     questionsAnswered: 0,
+    approvalsDeclined: 0,
   };
+  let lastDeclineScan = 0;
   // Set while the driver runs: a failure then may have acted on the app.
   let driving = false;
   const budget = options.maxActions ?? 12;
@@ -1439,7 +1459,37 @@ async function handleLinuxHitl(
         continue;
       }
       if (options.questionsOnly) {
-        // Approvals are the policy's to reject; only questions are answered.
+        // Approvals are the policy's to reject; only questions are answered,
+        // and, where the policy allows no approval, approval cards declined
+        // so a held call (one the policy can't preapprove) doesn't stall the
+        // task. A failed scan acts on nothing; the next pass looks again.
+        if (
+          options.declineApprovals &&
+          actions < budget &&
+          Date.now() - lastDeclineScan >= DECLINE_SCAN_INTERVAL_MS
+        ) {
+          lastDeclineScan = Date.now();
+          driving = true;
+          const result = await execute(
+            'decline',
+            {},
+            { ...options, maxActions: 1 },
+            driverMode
+          ).catch((error: unknown) => {
+            if (
+              error instanceof CoworkDriverError &&
+              (error.telemetry?.action_count ?? 0) === 0
+            )
+              return undefined;
+            throw error;
+          });
+          driving = false;
+          if (result) {
+            actions += result.action_count;
+            if (result.declinedApproval) counts.approvalsDeclined += 1;
+            if (result.scanIncomplete) counts.incompleteScans += 1;
+          }
+        }
         await delay(
           Math.min(1_000, Math.max(0, options.deadlineAt - Date.now()))
         );
@@ -1543,6 +1593,65 @@ export const coworkLinuxFirstParty: CoworkDesktop = {
     const app = await installedCoworkApp();
     return {
       ...(app ? { app } : {}),
+      /**
+       * Make claude.ai read the account's current settings: relaunch Claude
+       * through the image's restart command. The composer copies the
+       * account's connector settings from the page's copy of the account into
+       * each new chat, and the cloud session attaches only connectors that
+       * chat enables. The page read that account when it loaded, before
+       * source control wrote the batch's settings; only a fresh page load
+       * reads them, and Claude's Reload key doesn't reload the page on Linux.
+       * Then check that exactly one Claude stays up, naming the failed step.
+       */
+      async refreshAccount() {
+        const command = env.MST_DESKTOP_RESTART;
+        if (!command || !isAbsolute(command))
+          throw new ClientUnavailableError(
+            "First-party Linux Cowork needs MST_DESKTOP_RESTART, an absolute path to the image's desktop restart command, to load the batch's connector settings."
+          );
+        const step = async (
+          name: string,
+          run: () => Promise<unknown>
+        ): Promise<void> => {
+          try {
+            await run();
+          } catch (error) {
+            // No trial was sent: each is recorded as not submitted.
+            throw new ClientUnavailableError(
+              `Restarting Claude for the batch's connector settings failed at ${name}: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error }
+            );
+          }
+        };
+        const probe = (): Promise<unknown> =>
+          execute(
+            'probe',
+            {},
+            { deadlineAt: Date.now() + 15_000, maxActions: 1, env },
+            'first-party'
+          );
+        await step('restart', () =>
+          restartDesktop(command, { ...process.env, ...env })
+        );
+        await step('account runtime check', () => checkAccountRuntime(env));
+        // The restart returns once the composer is up; its model control can
+        // render a moment later. A probe is read-only, so wait for one to pass.
+        await step('probe', async () => {
+          const until = Date.now() + 45_000;
+          for (;;) {
+            try {
+              return await probe();
+            } catch (error) {
+              if (Date.now() >= until) throw error;
+              await delay(2_000);
+            }
+          }
+        });
+        // A Claude left over from before the restart registers on the
+        // accessibility bus seconds later: probe again once that would show.
+        await delay(15_000);
+        await step('settled probe', probe);
+      },
       async dispose() {
         // The plugin owns the profile and its cleanup; source control owns policy.
         releaseClient();

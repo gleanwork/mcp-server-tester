@@ -973,13 +973,13 @@ describe('clipboard and URL process seam', () => {
     expect(children[0]!.kill).toHaveBeenCalledOnce();
   });
 
-  it('opens only the fixed Cowork URL without a shell and bounds the child', async () => {
+  it('opens only the fixed new-task URL without a shell and bounds the child', async () => {
     const custom = { ...env, MST_COWORK_URL_OPENER: '/prepared/open-url' };
     const ui = await connect(10_000, custom);
     await ui.openCowork();
     expect(external.execFile).toHaveBeenCalledWith(
       '/prepared/open-url',
-      ['claude://cowork/new'],
+      ['claude://claude.ai/new'],
       {
         env: custom,
         shell: false,
@@ -996,7 +996,7 @@ describe('clipboard and URL process seam', () => {
     await ui.openCowork();
     expect(external.execFile.mock.calls[0]!.slice(0, 2)).toEqual([
       'xdg-open',
-      ['claude://cowork/new'],
+      ['claude://claude.ai/new'],
     ]);
     const invalid = await connect(10_000, {
       ...env,

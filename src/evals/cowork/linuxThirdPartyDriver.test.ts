@@ -135,6 +135,10 @@ class FakeUi implements LinuxUi {
     throw new Error('the managed driver never opens the hosted Cowork URL');
   }
 
+  async openClassicCowork(): Promise<void> {
+    throw new Error('the managed driver never opens the hosted Cowork URL');
+  }
+
   async openBlankManagedTask(): Promise<void> {
     throw new Error('a blank managed route was not expected');
   }

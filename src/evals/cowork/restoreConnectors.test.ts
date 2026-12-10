@@ -89,10 +89,13 @@ async function fakeChrome(
   {
     observe = async () => {},
     sessions = {},
+    listed = [],
   }: {
     observe?: (action: PageArgument) => Promise<void>;
     /** The claude.ai session events the page program reads, by `cse_` ID. */
     sessions?: Record<string, CloudEvent[]>;
+    /** The account's recent sessions, newest first. */
+    listed?: Array<{ id: string; created_at: string }>;
   } = {}
 ) {
   const actions: PageArgument[] = [];
@@ -178,6 +181,8 @@ async function fakeChrome(
       let value: unknown;
       if (argument.action === 'permissions') {
         value = { status: 200, state };
+      } else if (argument.action === 'list') {
+        value = { status: 200, sessions: listed };
       } else if (argument.action === 'events') {
         const id = argument.sessionId ?? '';
         value = Object.hasOwn(sessions, id)
@@ -695,21 +700,64 @@ describe('restore-only Cowork connector recovery', () => {
     await expectRetained(journal);
   });
 
-  it('refuses a pending task that never bound a session', async () => {
-    const journal = await writeJournal({
-      pendingTask: { startedAt: STARTED_AT },
-    });
+  it('releases a pending task that never bound a session once claude.ai shows none started since', async () => {
+    await writeJournal({ pendingTask: { startedAt: STARTED_AT } });
     const current = state();
     chrome = await fakeChrome(current);
-    await expect(restoreCoworkConnectors({}, chrome.env)).rejects.toThrow(
-      /retained for inspection.*unbound/is
+    expect(await restoreCoworkConnectors({}, chrome.env)).toBe(true);
+    expect(current.permissions).toEqual({ 'server:read': true });
+    expect(chrome.actions.map((action) => action.action)).not.toContain(
+      'events'
     );
-    expect(
-      chrome.actions.filter((action) => action.action !== 'permissions')
-    ).toEqual([]);
-    expect(current.permissions).toEqual(state().permissions);
-    await expectRetained(journal);
+    expect(chrome.actions.map((action) => action.action)).toContain('list');
   });
+
+  it('binds a pending task to the one session since whose prompt it holds, and restores once it ended', async () => {
+    await writeJournal({
+      pendingTask: {
+        startedAt: STARTED_AT,
+        promptSha256: createHash('sha256')
+          .update('Find the Acme roadmap')
+          .digest('hex'),
+      },
+    });
+    const current = state();
+    chrome = await fakeChrome(current, {
+      sessions: { cse_acme_trial: taskEvents(true) },
+      listed: [{ id: 'cse_acme_trial', created_at: STARTED_AT }],
+    });
+    expect(await restoreCoworkConnectors({}, chrome.env)).toBe(true);
+    expect(current.permissions).toEqual({ 'server:read': true });
+  });
+
+  it.each([
+    ['another prompt', 'Find something else'],
+    ['no prompt on record', undefined],
+  ])(
+    'keeps a pending task that never bound a session when one started since with %s',
+    async (_case, prompt) => {
+      const journal = await writeJournal({
+        pendingTask: {
+          startedAt: STARTED_AT,
+          ...(prompt === undefined
+            ? {}
+            : {
+                promptSha256: createHash('sha256').update(prompt).digest('hex'),
+              }),
+        },
+      });
+      const current = state();
+      chrome = await fakeChrome(current, {
+        sessions: { cse_acme_trial: taskEvents(true) },
+        listed: [{ id: 'cse_acme_trial', created_at: STARTED_AT }],
+      });
+      await expect(restoreCoworkConnectors({}, chrome.env)).rejects.toThrow(
+        /retained for inspection.*unbound and 1 session/is
+      );
+      expect(current.permissions).toEqual(state().permissions);
+      await expectRetained(journal);
+    }
+  );
 
   it.each([
     [

@@ -169,6 +169,9 @@ describe('plugin-staged first-party Linux desktop', () => {
       const session = await prepare();
       await session.dispose();
       expect(session.app).toMatchObject({ name: 'Claude', version: '1.2.3' });
+      // Offered for after source control writes the batch's connector
+      // settings; preparing never runs it. Never a restart.
+      expect(session.refreshAccount).toBeTypeOf('function');
       expect(session.restart).toBeUndefined();
       expect(runtime.exec).toHaveBeenCalledOnce();
       expect(runtime.exec.mock.calls[0]![0]).toBe(process.execPath);
@@ -187,6 +190,103 @@ describe('plugin-staged first-party Linux desktop', () => {
       ).toBe(false);
     }
   );
+
+  describe('refreshAccount', () => {
+    const restart = '/opt/mst/cowork-account/restart-desktop';
+    type Exec = (
+      command: unknown,
+      args: unknown,
+      options: unknown,
+      callback: unknown
+    ) => unknown;
+    /** The restart command's run, then each driver mode, in order. */
+    function steps(): string[] {
+      return runtime.exec.mock.calls.map(([command, args]) =>
+        command === restart
+          ? 'restart'
+          : (args as string[])[(args as string[]).indexOf('--mode') + 1]!
+      );
+    }
+    beforeEach(() => {
+      const driver = runtime.exec.getMockImplementation()! as Exec;
+      runtime.exec.mockImplementation((command, args, options, callback) =>
+        command === restart
+          ? {
+              stdin: {
+                on: vi.fn(),
+                end: () => {
+                  callback(null, '', '');
+                },
+              },
+            }
+          : driver(command, args, options, callback)
+      );
+    });
+
+    it('restarts Claude, then checks it stays the only Claude', async () => {
+      const session = await prepare({ MST_DESKTOP_RESTART: restart });
+      await session.refreshAccount!();
+      expect(steps()).toEqual(['probe', 'restart', 'probe', 'probe']);
+      await session.dispose();
+    });
+
+    /** Fails the given probes after preparation's own, counting from 1. */
+    function failProbes(failing: readonly number[], error: string): void {
+      const driver = runtime.exec.getMockImplementation()! as Exec;
+      let probes = 0;
+      runtime.exec.mockImplementation((command, args, options, callback) =>
+        (args as string[]).includes('probe') && failing.includes(++probes)
+          ? {
+              stdin: {
+                on: vi.fn(),
+                end: () => {
+                  (callback as (error: null, stdout: string) => void)(
+                    null,
+                    JSON.stringify({
+                      status: 'failed',
+                      error,
+                      action_count: 0,
+                      duration_ms: 1,
+                    })
+                  );
+                },
+              },
+            }
+          : driver(command, args, options, callback)
+      );
+    }
+
+    it('waits for the restarted composer to be ready before going on', async () => {
+      const session = await prepare({ MST_DESKTOP_RESTART: restart });
+      failProbes([1], 'model_control_missing_or_ambiguous');
+      await session.refreshAccount!();
+      expect(steps()).toEqual(['probe', 'restart', 'probe', 'probe', 'probe']);
+      await session.dispose();
+    });
+
+    it('names the step that fails and goes no further', async () => {
+      const session = await prepare({ MST_DESKTOP_RESTART: restart });
+      // A Claude left over from before the restart shows up only later.
+      failProbes([2], 'desktop_missing_or_ambiguous');
+      await expect(session.refreshAccount!()).rejects.toMatchObject({
+        name: 'ClientUnavailableError',
+        message: expect.stringMatching(
+          /failed at settled probe: .*desktop_missing_or_ambiguous/
+        ),
+      });
+      expect(steps()).toEqual(['probe', 'restart', 'probe', 'probe']);
+      await session.dispose();
+    });
+
+    it('never restarts without an absolute restart command', async () => {
+      const session = await prepare({ MST_DESKTOP_RESTART: 'restart-desktop' });
+      await expect(session.refreshAccount!()).rejects.toMatchObject({
+        name: 'ClientUnavailableError',
+      });
+      expect(steps()).toEqual(['probe']);
+      await session.dispose();
+    });
+  });
 
   it('holds an accessibility client for the batch only over agent-desktop', async () => {
     await (await prepare()).dispose();
@@ -292,6 +392,156 @@ describe('plugin-staged first-party Linux desktop', () => {
     expect(runtime.exec.mock.calls[0]![1][0]).toMatch(
       /\/cowork\/linuxFirstParty\.js$/
     );
+  });
+
+  it('declines approval cards in a questions-only pass, every few seconds, when asked to', async () => {
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const declined =
+        (denied?: 'approval') =>
+        (
+          _c: unknown,
+          args: string[],
+          _o: unknown,
+          callback: (e: null, out: string) => void
+        ) => ({
+          stdin: {
+            on: vi.fn(),
+            end(payload: string) {
+              runtime.payloads.push(
+                JSON.parse(payload) as Record<string, unknown>
+              );
+              expect(args[args.indexOf('--mode') + 1]).toBe('decline');
+              expect(args[args.indexOf('--max-actions') + 1]).toBe('1');
+              callback(
+                null,
+                JSON.stringify({
+                  status: 'hitl_checked',
+                  action_count: denied ? 1 : 0,
+                  duration_ms: 1,
+                  ...(denied ? { denied } : {}),
+                })
+              );
+            },
+          },
+        });
+      runtime.exec
+        .mockImplementationOnce(declined('approval'))
+        .mockImplementationOnce(declined())
+        .mockImplementationOnce(declined('approval'));
+      let checks = 0;
+      const result = await coworkLinuxFirstParty.handleHitl({
+        deadlineAt: clock + 60_000,
+        env,
+        questionsOnly: true,
+        declineApprovals: true,
+        pendingQuestion: async () => undefined,
+        isComplete: async () => {
+          // One pass a second: a scan only every third pass.
+          clock += 1_000;
+          return ++checks > 9;
+        },
+      });
+      expect(runtime.exec).toHaveBeenCalledTimes(3);
+      expect(result).toMatchObject({
+        status: 'hitl_checked',
+        action_count: 2,
+        telemetry: { approvals_declined: 2 },
+      });
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+    }
+  });
+
+  it('fails HITL when a decline scan fails after acting on the app', async () => {
+    runtime.exec.mockImplementationOnce(
+      (
+        _c: unknown,
+        _args: string[],
+        _o: unknown,
+        callback: (e: null, out: string) => void
+      ) => ({
+        stdin: {
+          on: vi.fn(),
+          end() {
+            callback(
+              null,
+              JSON.stringify({
+                status: 'failed',
+                action_count: 1,
+                duration_ms: 1,
+                error: 'approval_not_declined',
+              })
+            );
+          },
+        },
+      })
+    );
+    await expect(
+      coworkLinuxFirstParty.handleHitl({
+        deadlineAt: Date.now() + 60_000,
+        env,
+        questionsOnly: true,
+        declineApprovals: true,
+        pendingQuestion: async () => undefined,
+        isComplete: vi
+          .fn()
+          .mockResolvedValueOnce(false)
+          .mockResolvedValue(true),
+      })
+    ).rejects.toThrow();
+    expect(runtime.exec).toHaveBeenCalledOnce();
+  });
+
+  it('keeps going when a decline scan fails without acting, and never scans unless asked', async () => {
+    runtime.exec.mockImplementationOnce(
+      (
+        _c: unknown,
+        _args: string[],
+        _o: unknown,
+        callback: (e: null, out: string) => void
+      ) => ({
+        stdin: {
+          on: vi.fn(),
+          end() {
+            callback(
+              null,
+              JSON.stringify({
+                status: 'failed',
+                action_count: 0,
+                duration_ms: 1,
+                error: 'accessibility_scan_timeout',
+              })
+            );
+          },
+        },
+      })
+    );
+    const failed = await coworkLinuxFirstParty.handleHitl({
+      deadlineAt: Date.now() + 60_000,
+      env,
+      questionsOnly: true,
+      declineApprovals: true,
+      pendingQuestion: async () => undefined,
+      isComplete: vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
+    });
+    expect(failed).toMatchObject({ status: 'hitl_checked', action_count: 0 });
+    expect(runtime.exec).toHaveBeenCalledOnce();
+
+    runtime.exec.mockClear();
+    await coworkLinuxFirstParty.handleHitl({
+      deadlineAt: Date.now() + 60_000,
+      env,
+      questionsOnly: true,
+      pendingQuestion: async () => undefined,
+      isComplete: vi
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
+        .mockResolvedValue(true),
+    });
+    expect(runtime.exec).not.toHaveBeenCalled();
   });
 
   it('does not infer account mode from environment on the third-party adapter', async () => {

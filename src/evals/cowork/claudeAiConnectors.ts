@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { describeError } from '../../utils/describeError.js';
 import { surfacedTools } from '../claudeCodeEvents.js';
+import { CoworkSetupMismatchError } from './interaction.js';
 
 const ToolPolicySchema = z.enum(['allow', 'ask', 'block', 'inherit']);
 export const CloudConnectorsSchema = z
@@ -73,6 +74,12 @@ export interface CloudConnectorPlan {
   allowedTools: string[];
   blockedTools: string[];
   managedServers: string[];
+  /**
+   * Blocked connected servers claude.ai wouldn't list tools for: the plan
+   * turns off every key the account has for them, but can't prove those are
+   * all their tools. Any of their tools in a session fails the trial.
+   */
+  uninventoriedServers: string[];
   serverDisplayNames: Record<string, string>;
   failOnApproval: boolean;
   catalogDrift: CatalogDriftMode;
@@ -123,6 +130,7 @@ export function planCloudConnectors(
   const allowedTools: string[] = [];
   const blockedTools: string[] = [];
   const managedServers: string[] = [];
+  const uninventoriedServers: string[] = [];
   const nativeNames = new Set<string>();
   for (const server of snapshot.servers) {
     if (server.connectionState === 'connected') {
@@ -134,14 +142,16 @@ export function planCloudConnectors(
     }
     const selected = selections.get(server.id);
     const policy = selected?.policy ?? config.default;
+    // claude.ai lists a connector's tools apart from how a session loads
+    // them, so a failed listing doesn't prove a session gets none. Block every
+    // key the account has for the server (below), and let verification fail
+    // a trial whose session exposes any of its tools.
     if (
       policy === 'block' &&
       server.connectionState === 'connected' &&
       server.toolDiscoveryError !== undefined
     )
-      throw new Error(
-        `Cannot configure ${server.name}: ${server.toolDiscoveryError}. Cannot safely block this connected connector without its tool inventory; restore connector access and retry.`
-      );
+      uninventoriedServers.push(server.nativeName);
     if (policy !== 'inherit') managedServers.push(server.nativeName);
     // Also block stale keys for excluded servers, including old tool versions.
     if (policy === 'block') {
@@ -185,6 +195,18 @@ export function planCloudConnectors(
         throw new Error('An ask policy requires failOnApproval: false.');
       patch[tool.enabledKey] = mode !== 'block';
       patch[tool.approvalKey] = mode === 'allow';
+      // A tool's approval key names one version of it (a hash suffix). A
+      // session can run another version than the inventory lists, and asks
+      // for approval when that version's key isn't set: give every version
+      // of the same tool already in the settings the same decision.
+      const versions = `${server.id}:${tool.name}-`;
+      for (const key of Object.keys(snapshot.permissions)) {
+        if (
+          key.startsWith(versions) &&
+          /^[0-9a-f]{32}$/.test(key.slice(versions.length))
+        )
+          patch[key] = mode === 'allow';
+      }
       const native = `mcp__${server.nativeName}__${tool.name}`;
       if (mode === 'block') blockedTools.push(native);
       else allowedTools.push(native);
@@ -197,6 +219,7 @@ export function planCloudConnectors(
     allowedTools: allowedTools.sort(),
     blockedTools: blockedTools.sort(),
     managedServers,
+    uninventoriedServers,
     serverDisplayNames: Object.fromEntries(
       snapshot.servers.map((server) => [server.nativeName, server.name])
     ),
@@ -232,7 +255,17 @@ export interface CloudConnectorIO {
    * Completion is still proved separately by `assertTaskComplete`.
    */
   settleTask?(task: CloudConnectorTask): Promise<void>;
+  /**
+   * The cloud sessions whose first prompt claude.ai shows at or after
+   * `sinceMs`: the candidates for a task begun then but never bound.
+   */
+  findTaskSessions?(
+    sinceMs: number
+  ): Promise<Array<{ sessionId: string; initialMessage: string }>>;
 }
+
+/** How long after a task began a submit would have shown its session. */
+const UNBOUND_TASK_GRACE_MS = 60_000;
 
 const PermissionPatchSchema = z.record(z.string(), z.boolean().nullable());
 const CloudSessionIdSchema = z.string().regex(/^cse_[0-9A-Za-z_]+$/);
@@ -256,6 +289,11 @@ const JournalSchema = z
       .object({
         startedAt: z.string().datetime(),
         sessionId: CloudSessionIdSchema.optional(),
+        /** Identifies the task's session if its binding is lost. */
+        promptSha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
       })
       .strict()
       .optional(),
@@ -379,6 +417,48 @@ async function writePermissions(
   }
 }
 
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+/**
+ * A task begun but never bound: its submit failed, or the worker lost its
+ * receipt. claude.ai says which. No session started since, once a submit would
+ * have shown, means nothing was sent: release it. One whose prompt is the
+ * task's is the task: bind it, so completion is proved as for any task.
+ * Anything else can't be told apart, and the journal stays.
+ */
+async function resolveUnboundTask(
+  io: CloudConnectorIO,
+  path: string,
+  journal: Journal
+): Promise<Journal> {
+  const task = journal.pendingTask!;
+  if (!io.findTaskSessions)
+    throw new Error(
+      `The pending cloud task is unbound and this source can't list its sessions; completion cannot be proved. Journal retained at ${path}.`
+    );
+  const startedAt = Date.parse(task.startedAt);
+  const wait = startedAt + UNBOUND_TASK_GRACE_MS - Date.now();
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  const sessions = await io.findTaskSessions(startedAt);
+  const [only] = sessions;
+  const isTask =
+    sessions.length === 1 &&
+    task.promptSha256 !== undefined &&
+    sha256(only!.initialMessage) === task.promptSha256;
+  if (sessions.length > 0 && !isTask)
+    throw new Error(
+      `The pending cloud task is unbound and ${sessions.length} session(s) started since it began (${sessions.map((s) => s.sessionId).join(', ')}); cannot tell whether one is the task. Journal retained at ${path}.`
+    );
+  sameIdentity(await io.read(), journal);
+  const resolved = { ...journal };
+  if (isTask) resolved.pendingTask = { ...task, sessionId: only!.sessionId };
+  else delete resolved.pendingTask;
+  await writeJournal(path, resolved);
+  return resolved;
+}
+
 async function completePendingTask(
   io: CloudConnectorIO,
   path: string,
@@ -389,10 +469,10 @@ async function completePendingTask(
   assertNoPendingWrite(journal, path);
   if (!journal.pendingTask) return journal;
   sameIdentity(await io.read(), journal);
-  if (!journal.pendingTask.sessionId)
-    throw new Error(
-      `The pending cloud task is unbound; completion cannot be proved. Journal retained at ${path}; manual resolution is required to identify the submitted task and establish completion before restoring permissions.`
-    );
+  if (!journal.pendingTask.sessionId) {
+    journal = await resolveUnboundTask(io, path, journal);
+    if (!journal.pendingTask) return journal;
+  }
   if (!io.assertTaskComplete)
     throw new Error(
       `Cloud task completion proof is unavailable. Journal retained at ${path}; manual resolution is required to establish completion before restoring permissions.`
@@ -579,7 +659,7 @@ export async function configureCloudConnectors(
       });
     },
     /** Durably record possible submission BEFORE invoking the UI. */
-    async beginTask(): Promise<void> {
+    async beginTask(prompt?: string): Promise<void> {
       await exclusive(async () => {
         const current = await requireJournal(journalPath);
         if (current.pendingTask)
@@ -589,7 +669,10 @@ export async function configureCloudConnectors(
         sameIdentity(await io.read(), current);
         await writeJournal(journalPath, {
           ...current,
-          pendingTask: { startedAt: new Date().toISOString() },
+          pendingTask: {
+            startedAt: new Date().toISOString(),
+            ...(prompt === undefined ? {} : { promptSha256: sha256(prompt) }),
+          },
         });
       });
     },
@@ -650,6 +733,21 @@ function records(value: unknown): Record<string, unknown>[] {
       item !== null && typeof item === 'object' && !Array.isArray(item)
   );
 }
+
+/**
+ * MCP servers Claude itself adds to every cloud session, never account
+ * connectors: no connector setting covers their tools, and some always ask
+ * (claude-code-remote's add_repo). Any other MCP server's prompt counts
+ * against the policy.
+ */
+const CLAUDE_SESSION_SERVERS = [
+  'claude-code-remote',
+  'claude-artifacts',
+  'claude_ai',
+  'Claude_Docs',
+  'visualize',
+  'widgets',
+] as const;
 
 /** Validate actual exposure, not the model's claim about its own tools. */
 export function verifyCloudConnectorEvents(
@@ -761,10 +859,11 @@ export function verifyCloudConnectorEvents(
     ? loadedMissing.filter((tool) => loadedServers.has(serverOf(tool) ?? ''))
     : [];
   const missing = loadedMissing.filter((tool) => !unloaded.includes(tool));
-  // The connector policy covers MCP tools only; Claude's built-in tools (a web
-  // fetch's URL prompt, say) are outside its scope. Record their prompts as
-  // client behavior rather than as a policy failure. A request that names no
-  // tool counts against the policy.
+  // The connector policy covers its managed connectors' tools only; Claude's
+  // built-in tools (a web fetch's URL prompt, say, or claude-code-remote's
+  // add_repo) are outside its scope. Record their prompts as client behavior
+  // rather than as a policy failure; HITL declines them. A request that names
+  // no tool counts against the policy.
   const requests = events
     .filter(
       (e) =>
@@ -776,12 +875,30 @@ export function verifyCloudConnectorEvents(
   const builtinApprovalRequests = requests
     .filter(
       (name): name is string =>
-        typeof name === 'string' && !name.startsWith('mcp__')
+        typeof name === 'string' &&
+        (!name.startsWith('mcp__') ||
+          CLAUDE_SESSION_SERVERS.some((server) =>
+            name.startsWith(`mcp__${server}__`)
+          ))
     )
     .sort();
   const approvals = requests.length - builtinApprovalRequests.length;
-  if (unexpected.length || missing.length)
+  // A blocked server MST couldn't list tools for: none of its tools may reach
+  // the session, recorded drift included. The plan can't tell a changed
+  // catalog from a missed block here, so this fails the trial, not setup.
+  const leaked = tools
+    .filter((tool) =>
+      plan.uninventoriedServers.some((server) =>
+        tool.startsWith(`mcp__${server}__`)
+      )
+    )
+    .sort();
+  if (leaked.length)
     throw new Error(
+      `Cloud session exposed ${leaked.length} tools of a blocked connector whose tool inventory was unavailable: ${leaked.join(', ')}.`
+    );
+  if (unexpected.length || missing.length)
+    throw new CoworkSetupMismatchError(
       `Cloud connector configuration mismatch: ${unexpected.length} unexpected tools, ${missing.length} missing tools. Unexpected: ${unexpected.join(', ') || 'none'}. Missing: ${missing.join(', ') || 'none'}. The connector catalog may have changed since preparation.`
     );
   if (plan.failOnApproval && approvals)
@@ -801,5 +918,6 @@ export function verifyCloudConnectorEvents(
     catalogDrift: { unlisted, unloaded },
     approvalRequests: approvals,
     builtinApprovalRequests,
+    uninventoriedServers: plan.uninventoriedServers,
   };
 }
