@@ -4,8 +4,8 @@
  * VM running.
  *
  * On a profile's first launch in gateway mode, Claude shows one screen, "Your
- * organization has set up Claude to run through a custom inference gateway",
- * with a Continue button. This is the image's own first-run step, not part of
+ * organization has set up Claude to run through a custom inference gateway"
+ * ("... a custom gateway" in newer releases), with a Continue button. This is the image's own first-run step, not part of
  * a case: MST's driver never clicks through onboarding.
  *
  * Cowork starts its VM for the first task after a launch, and gives the guest
@@ -36,7 +36,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { percentEncodeUtf8 } from '../urlComponent.js';
 import type { LinuxUiNode } from './linuxUi.js';
 
-const GATEWAY_NOTICE = 'custom inference gateway';
+/** The gateway notice's text: "custom inference gateway", or "custom gateway" in newer Claude releases. */
+const GATEWAY_NOTICE = /custom (inference )?gateway/;
 const PROMPT = 'write your prompt';
 /**
  * How long Cowork's prompt must stay up, with no gateway notice, before it
@@ -88,6 +89,13 @@ function button(
   return nodes.find((node) => node.role === 'button' && text(node) === name);
 }
 
+function hasNotice(nodes: readonly LinuxUiNode[]): boolean {
+  return nodes.some((node) => GATEWAY_NOTICE.test(text(node).toLowerCase()));
+}
+
+/** Notices a warm-up task continues past before giving up. */
+const NOTICE_PRESSES = 3;
+
 /** The last non-blank line of a log, at most 200 characters. */
 export function lastLine(log: string): string {
   const lines = log.split(/\r?\n/).filter((line) => line.trim());
@@ -134,9 +142,7 @@ export async function desktopReady(
       if (nodes) {
         // The notice can come back after a restart, over a prompt that's
         // already on the bus: the prompt counts only once it's gone.
-        const notice = nodes.some((node) =>
-          text(node).toLowerCase().includes(GATEWAY_NOTICE)
-        );
+        const notice = hasNotice(nodes);
         const prompt =
           !notice &&
           nodes.some(
@@ -158,11 +164,28 @@ export async function desktopReady(
   }
 
   async function startTask(prompt: string): Promise<boolean> {
-    await desktop.open(`claude://claude.ai/new?q=${percentEncodeUtf8(prompt)}`);
-    const deadline = now() + 15_000;
+    const url = `claude://claude.ai/new?q=${percentEncodeUtf8(prompt)}`;
+    await desktop.open(url);
+    let deadline = now() + 15_000;
+    let presses = 0;
     while (now() < deadline) {
       const nodes = await desktop.nodes().catch(() => undefined);
-      const target = nodes ? button(nodes, 'Start task') : undefined;
+      // The gateway notice can replace the prompt seconds after it showed,
+      // and it holds the new task: continue past it, then open the task again.
+      const proceed =
+        nodes && hasNotice(nodes) && presses < NOTICE_PRESSES
+          ? button(nodes, 'Continue')
+          : undefined;
+      if (proceed && (await desktop.press(proceed).catch(() => false))) {
+        presses++;
+        await tick(1000);
+        await desktop.open(url);
+        deadline = now() + 15_000;
+        continue;
+      }
+      // Never behind the notice, though its Start task can be on the bus.
+      const target =
+        nodes && !hasNotice(nodes) ? button(nodes, 'Start task') : undefined;
       if (target && (await desktop.press(target).catch(() => false)))
         return true;
       await tick(1000);
