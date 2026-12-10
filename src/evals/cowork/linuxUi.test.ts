@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DesktopUi, DesktopUiNode } from '../desktopUi/desktopUi.js';
-import { coworkUi, isClaude, LinuxUiError } from './linuxUi.js';
+import {
+  coworkUi,
+  hasPastedTextAttachment,
+  isClaude,
+  LinuxUiError,
+  pastePieces,
+} from './linuxUi.js';
 
 const node: DesktopUiNode = {
   id: 'entry',
@@ -121,4 +127,64 @@ describe('isClaude', () => {
       expect(isClaude(name)).toBe(false);
     }
   );
+});
+
+describe('pastePieces', () => {
+  const bounded = (piece: string) =>
+    [...piece].length <= 1_000 && piece.split('\n').length <= 10;
+
+  it.each(['one line', 'a\n'.repeat(9) + 'b', 'x'.repeat(1_000)])(
+    'keeps a prompt that fits as one piece',
+    (text) => {
+      expect(pastePieces(text)).toEqual([text]);
+    }
+  );
+
+  it('ends a piece after its last line break, at most 9 of them', () => {
+    const line = `${'w'.repeat(99)}\n`;
+    const lines = Array.from({ length: 40 }, (_, i) => `${i} ${line}`);
+    const pieces = pastePieces(lines.join(''));
+    expect(pieces.join('')).toBe(lines.join(''));
+    expect(pieces.every(bounded)).toBe(true);
+    expect(pieces.slice(0, -1).every((piece) => piece.endsWith('\n'))).toBe(
+      true
+    );
+    expect(pieces[0]).toBe(lines.slice(0, 9).join(''));
+  });
+
+  it('cuts a long line at 1,000 characters, never inside a character', () => {
+    const text = '中😀'.repeat(1_200);
+    const pieces = pastePieces(text);
+    expect(pieces.map((piece) => [...piece].length)).toEqual([
+      1_000, 1_000, 400,
+    ]);
+    expect(pieces.join('')).toBe(text);
+  });
+
+  it('returns no pieces for no text', () => {
+    expect(pastePieces('')).toEqual([]);
+  });
+});
+
+describe('hasPastedTextAttachment', () => {
+  const button = (name: string): DesktopUiNode => ({
+    ...node,
+    name,
+    role: 'button',
+  });
+
+  it('finds the chip Claude makes of a large paste', () => {
+    expect(
+      hasPastedTextAttachment([node, button('Pasted text, Pasted, 40 lines')])
+    ).toBe(true);
+  });
+
+  it.each([
+    [[node, button('Send message')]],
+    [[{ ...node, name: 'Pasted text, Pasted, 40 lines' }]],
+    // A hidden leftover in the tree.
+    [[{ ...button('Pasted text, Pasted, 40 lines'), visible: false }]],
+  ])('ignores everything else', (nodes) => {
+    expect(hasPastedTextAttachment(nodes)).toBe(false);
+  });
 });

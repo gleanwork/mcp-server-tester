@@ -9,6 +9,9 @@ import {
   type LinuxDriverReceipt,
   type LinuxUi,
   type LinuxUiNode,
+  PASTE_SETTLE_MS,
+  hasPastedTextAttachment,
+  pastePieces,
 } from './linuxUi.js';
 
 /** An incomplete scan cannot establish that any control is safe to act on. */
@@ -308,7 +311,10 @@ class ThirdPartyDriver {
           ? controls(nodes, ['Cowork'], ['radio button'], { enabled: false })
           : [];
       const start = starts.length === 1 ? starts[0] : undefined;
-      if (start?.enabled) draft = true;
+      // A leftover "Pasted text" attachment is a draft, even beside an empty
+      // composer and a Start task navigation has disabled.
+      const attached = hasPastedTextAttachment(nodes);
+      if (start?.enabled || attached) draft = true;
       else if (start || (radios.length === 1 && !radios[0]!.selected)) {
         if (!draft && !entries.length && !composerReadFailures) return ready();
         if (entry) {
@@ -327,7 +333,7 @@ class ThirdPartyDriver {
             continue;
           }
           composerReadFailures = 0;
-          if (!text.trim()) {
+          if (!text.trim() && !attached) {
             this.remaining();
             return ready();
           }
@@ -401,28 +407,55 @@ class ThirdPartyDriver {
     }
   }
 
-  /** Paste once into the empty composer. Synthesized typing drops long strings. */
-  async pastePrompt(prompt: string, timeoutMs: number): Promise<void> {
-    const entries = controls(await this.scan(), [COMPOSER], ['entry']);
+  /**
+   * Paste into the empty composer, a piece at a time, each in the composer
+   * before the next replaces the clipboard. Synthesized typing drops long
+   * strings.
+   */
+  async pastePrompt(prompt: string): Promise<void> {
+    const nodes = await this.scan();
+    const entries = controls(nodes, [COMPOSER], ['entry']);
     if (entries.length !== 1)
       throw new DriverFailure('composer_missing_or_ambiguous');
-    const entry = entries[0]!;
-    if ((await this.ui.readText(entry)).trim())
+    let entry = entries[0]!;
+    if (
+      hasPastedTextAttachment(nodes) ||
+      (await this.ui.readText(entry)).trim()
+    )
       throw new DriverFailure('composer_not_empty');
-    await this.ui.paste(entry, prompt);
-    // Rendering need not keep all whitespace or the start of a long prompt.
-    // Native-session binding checks the complete, unchanged prompt.
-    const tail = normalized(prompt).slice(-PASTE_CHECK_CHARS);
-    const until = Date.now() + timeoutMs;
-    for (;;) {
-      const matches = controls(await this.scan(), [COMPOSER], ['entry']);
-      if (
-        matches.length === 1 &&
-        normalized(await this.ui.readText(matches[0]!)).endsWith(tail)
-      )
-        return;
-      if (Date.now() > until) throw new DriverFailure('prompt_not_pasted');
-      await sleep(Math.min(200, until - Date.now()));
+    let entered = '';
+    for (const piece of pastePieces(prompt)) {
+      // Rendering need not keep all whitespace or the start of a long prompt.
+      // Native-session binding checks the complete, unchanged prompt.
+      const tail = normalized(entered + piece).slice(-PASTE_CHECK_CHARS);
+      // A piece that leaves the tail as it was (only whitespace, or text that
+      // repeats) lands when the composer's text changes, or settles.
+      const unshown = tail === normalized(entered).slice(-PASTE_CHECK_CHARS);
+      const shown = unshown ? await this.ui.readText(entry) : '';
+      await this.ui.paste(entry, piece);
+      const pasted = Date.now();
+      entered += piece;
+      const settled = (text: string) =>
+        !unshown || text !== shown || Date.now() - pasted >= PASTE_SETTLE_MS;
+      const until = Date.now() + Math.min(this.remaining(), PASTE_TIMEOUT_MS);
+      for (;;) {
+        const nodes = await this.scan();
+        if (hasPastedTextAttachment(nodes))
+          throw new DriverFailure('prompt_became_attachment');
+        const matches = controls(nodes, [COMPOSER], ['entry']);
+        const text =
+          matches.length === 1 ? await this.ui.readText(matches[0]!) : '';
+        if (
+          matches.length === 1 &&
+          normalized(text).endsWith(tail) &&
+          settled(text)
+        ) {
+          entry = matches[0]!;
+          break;
+        }
+        if (Date.now() > until) throw new DriverFailure('prompt_not_pasted');
+        await sleep(Math.min(200, until - Date.now()));
+      }
     }
   }
 
@@ -439,9 +472,7 @@ class ThirdPartyDriver {
     } else {
       await this.action(() => this.ui.openNewTask(''));
       await this.waitForEmptyComposer();
-      await this.action(() =>
-        this.pastePrompt(prompt, Math.min(this.remaining(), PASTE_TIMEOUT_MS))
-      );
+      await this.action(() => this.pastePrompt(prompt));
     }
     let revealed = false;
     for (;;) {

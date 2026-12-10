@@ -2,7 +2,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runDesktopBatch } from '../desktopBatch.js';
 import type { ClientBatchRequest } from '../evalFrameworkTypes.js';
 import {
@@ -11,7 +11,12 @@ import {
   scanLinuxUi,
   type ThirdPartyPayload,
 } from './linuxThirdPartyDriver.js';
-import { LinuxUiError, type LinuxUi, type LinuxUiNode } from './linuxUi.js';
+import {
+  LinuxUiError,
+  PASTE_SETTLE_MS,
+  type LinuxUi,
+  type LinuxUiNode,
+} from './linuxUi.js';
 
 const DEEP_LINK_PROMPT_CHARS = 14_336;
 const COMPOSER = 'Write your prompt to Claude';
@@ -128,7 +133,7 @@ class FakeUi implements LinuxUi {
 
   async paste(_: LinuxUiNode, text: string): Promise<void> {
     this.actions.push('paste');
-    this.prompt = text;
+    this.prompt = (this.prompt ?? '') + text;
   }
 
   async openCowork(): Promise<void> {
@@ -318,8 +323,84 @@ describe('submit', () => {
     pasted.extra = [{ name: COMPOSER, role: 'entry' }];
     const receipt = await submit(pasted, `${prompt}y`, { actions: 6 });
     expect(pasted.links).toEqual(['']);
-    expect(pasted.actions).toEqual(['paste', 'Start task']);
+    // One action: 15 pastes of at most 1,000 characters.
+    expect(pasted.actions).toEqual([
+      ...Array<string>(15).fill('paste'),
+      'Start task',
+    ]);
     expect([pasted.prompt, receipt.action_count]).toEqual([`${prompt}y`, 3]);
+  });
+
+  it("lets a piece the composer can't show settle before the next paste", async () => {
+    const ui = new FakeUi();
+    ui.extra = [{ name: COMPOSER, role: 'entry' }];
+    // Rendering collapses whitespace, so a piece of it changes nothing shown.
+    const read = ui.readText.bind(ui);
+    ui.readText = async (node) =>
+      (await read(node)).replace(/\s+/g, ' ').trim();
+    const times: number[] = [];
+    const paste = ui.paste.bind(ui);
+    ui.paste = async (node, text) => {
+      times.push(Date.now());
+      await paste(node, text);
+    };
+    // Fifteen pieces of x, then nine bare line breaks, then the end.
+    const prompt = `${'x'.repeat(15_000)}${'\n'.repeat(10)}end`;
+    const receipt = await submit(ui, prompt, { actions: 6, timeout: 5_000 });
+    expect(receipt.error).toBeUndefined();
+    expect(ui.prompt).toBe(prompt);
+    const gaps = times.slice(1).map((at, i) => at - times[i]!);
+    expect(gaps).toHaveLength(16);
+    expect(gaps.at(-1)).toBeGreaterThanOrEqual(PASTE_SETTLE_MS);
+    // Pieces the composer shows go on at once.
+    expect(gaps.slice(0, -1).every((gap) => gap < PASTE_SETTLE_MS)).toBe(true);
+  });
+
+  it('stops when Claude takes a paste as an attachment', async () => {
+    const ui = new FakeUi();
+    ui.extra = [{ name: COMPOSER, role: 'entry' }];
+    ui.paste = async () => {
+      ui.actions.push('paste');
+      ui.extra.push({ name: 'Pasted text, Pasted, 40 lines' });
+    };
+    const receipt = await submit(ui, 'x'.repeat(DEEP_LINK_PROMPT_CHARS + 1), {
+      actions: 6,
+    });
+    expect(receipt.error).toBe('prompt_became_attachment');
+    expect(ui.actions).toEqual(['paste']);
+  });
+
+  it('gives up on a paste that never shows in the composer', async () => {
+    const ui = new FakeUi();
+    ui.extra = [{ name: COMPOSER, role: 'entry' }];
+    ui.paste = async () => {
+      ui.actions.push('paste');
+    };
+    vi.useFakeTimers();
+    try {
+      const receipt = submit(ui, 'x'.repeat(DEEP_LINK_PROMPT_CHARS + 1), {
+        actions: 6,
+        timeout: 60_000,
+      });
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect((await receipt).error).toBe('prompt_not_pasted');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(ui.actions).toEqual(['paste']);
+  });
+
+  it('refuses to paste next to an earlier attachment', async () => {
+    const ui = new FakeUi();
+    ui.extra = [
+      { name: COMPOSER, role: 'entry' },
+      { name: 'Pasted text, Pasted, 40 lines' },
+    ];
+    const receipt = await submit(ui, 'x'.repeat(DEEP_LINK_PROMPT_CHARS + 1), {
+      actions: 6,
+    });
+    expect(receipt.error).toBe('composer_not_empty');
+    expect(ui.actions).toEqual([]);
   });
 
   it('refuses to paste into a composer that holds a draft', async () => {
@@ -613,6 +694,25 @@ describe('reset', () => {
     empty.hidden.add('Start task');
     expect((await run(empty, 'reset')).status).toBe('ready');
     expect(empty.actions).toEqual([]);
+  });
+
+  it('takes a leftover pasted attachment beside an empty composer for a draft', async () => {
+    const ui = new FakeUi();
+    ui.prompt = '';
+    ui.extra = [
+      { name: COMPOSER, role: 'entry' },
+      { name: 'Pasted text, Pasted, 40 lines' },
+    ];
+    let alternate = 0;
+    ui.openBlankManagedTask = async () => {
+      alternate++;
+      ui.extra = [{ name: COMPOSER, role: 'entry' }];
+    };
+    expect(await run(ui, 'reset', {}, { timeout: 400 })).toMatchObject({
+      status: 'ready',
+    });
+    // The empty link left it; the managed route cleared it.
+    expect(alternate).toBe(1);
   });
 });
 
