@@ -1287,80 +1287,78 @@ export function coworkWorkspaceUnavailable(
 export function createCoworkClient(platform?: CoworkDesktop): ClientDefinition {
   // Its stdio servers resolve only once the app is prepared, so its batch
   // checks them after `prepare`, not the dispatch before it.
-  const definition: ClientDefinition = retriesTrials(
-    checksServersAfterPrepare({
-      schema: CoworkSchema,
-      description: 'Claude Desktop, each trial in a Cowork session',
-      requirements: {
-        os: ['macos', 'linux'],
-        install: [
-          'macOS: Claude Desktop, signed in, the Xcode Command Line Tools, and Accessibility and Screen Recording permission for the terminal that runs MST',
-          "Linux: MST's Claude Desktop image (`--runner docker`), or a prepared desktop with Claude Desktop",
-        ],
-        credentials: [
-          "macOS default third-party: `ANTHROPIC_API_KEY` for Claude Desktop's inference, unless managed preferences set its provider",
-          "macOS first-party: Claude Desktop's inference uses the existing signed-in Claude account; MST installs no inference credential",
-          'macOS both modes: `ANTHROPIC_API_KEY` or an LLM gateway for the Computer Use planner',
-          "Linux third-party image: for Claude Desktop's inference, `ANTHROPIC_API_KEY` or an LLM gateway (`ANTHROPIC_BASE_URL` with `MST_LLM_AUTH_COMMAND` or `ANTHROPIC_AUTH_TOKEN`)",
-          'Linux first-party: a plugin-staged private account profile and source-host cloud control; no inference credential or Computer Use planner in MST',
-        ],
-        setup: [
-          'macOS default third-party: `mst clients setup cowork`, then sign in to Claude Desktop once',
-          'macOS first-party: use the installed Claude Desktop and Chrome signed in to the same Claude account, with its selected connectors connected; Chrome needs a loopback DevTools port (`MST_CLAUDE_AI_DEBUG_PORT`, default 9222). Do not run `mst clients setup cowork` for this mode',
-          'Docker third-party: `mst runner setup docker`',
-          'Linux first-party: an attached plugin-owned runtime must stage the account profile and MST_COWORK_CLOUD_CONTROL_SOCKET; stock Docker or a managed/gateway profile cannot supply account mode',
-        ],
-      },
-      evidence: 'structured',
-      // Cowork sets up its MCP servers once per batch, so a tool variant goes
-      // through one proxy endpoint for the whole batch.
-      serversPerBatch: true,
-      // macOS default third-party mode: the empty Claude 3P profile each batch
-      // copies.
-      async setup({ print }) {
-        const result = await initializeMacCoworkProfile();
-        if (result.created) {
-          print(
-            `Initialized the empty Claude 3P profile at ${result.profileDirectory}.`
-          );
-          print(
-            'Next: launch Claude Desktop, sign in, open one normal conversation, quit Claude Desktop, then run the Cowork evaluation.'
-          );
-        } else {
-          print(`Claude 3P profile is ready at ${result.profileDirectory}.`);
-          print(
-            'If Claude Desktop is not signed in, launch it and complete sign-in before running the Cowork evaluation.'
-          );
-        }
-      },
-      // macOS first-party mode: the account connector settings a killed run
-      // left in its recovery journal.
-      async recover({ print, recoverStaleLock }) {
-        const restored = await restoreCoworkConnectors({ recoverStaleLock });
+  const definition: ClientDefinition = checksServersAfterPrepare({
+    schema: CoworkSchema,
+    description: 'Claude Desktop, each trial in a Cowork session',
+    requirements: {
+      os: ['macos', 'linux'],
+      install: [
+        'macOS: Claude Desktop, signed in, the Xcode Command Line Tools, and Accessibility and Screen Recording permission for the terminal that runs MST',
+        "Linux: MST's Claude Desktop image (`--runner docker`), or a prepared desktop with Claude Desktop",
+      ],
+      credentials: [
+        "macOS default third-party: `ANTHROPIC_API_KEY` for Claude Desktop's inference, unless managed preferences set its provider",
+        "macOS first-party: Claude Desktop's inference uses the existing signed-in Claude account; MST installs no inference credential",
+        'macOS both modes: `ANTHROPIC_API_KEY` or an LLM gateway for the Computer Use planner',
+        "Linux third-party image: for Claude Desktop's inference, `ANTHROPIC_API_KEY` or an LLM gateway (`ANTHROPIC_BASE_URL` with `MST_LLM_AUTH_COMMAND` or `ANTHROPIC_AUTH_TOKEN`)",
+        'Linux first-party: a plugin-staged private account profile and source-host cloud control; no inference credential or Computer Use planner in MST',
+      ],
+      setup: [
+        'macOS default third-party: `mst clients setup cowork`, then sign in to Claude Desktop once',
+        'macOS first-party: use the installed Claude Desktop and Chrome signed in to the same Claude account, with its selected connectors connected; Chrome needs a loopback DevTools port (`MST_CLAUDE_AI_DEBUG_PORT`, default 9222). Do not run `mst clients setup cowork` for this mode',
+        'Docker third-party: `mst runner setup docker`',
+        'Linux first-party: an attached plugin-owned runtime must stage the account profile and MST_COWORK_CLOUD_CONTROL_SOCKET; stock Docker or a managed/gateway profile cannot supply account mode',
+      ],
+    },
+    evidence: 'structured',
+    // Cowork sets up its MCP servers once per batch, so a tool variant goes
+    // through one proxy endpoint for the whole batch.
+    serversPerBatch: true,
+    // macOS default third-party mode: the empty Claude 3P profile each batch
+    // copies.
+    async setup({ print }) {
+      const result = await initializeMacCoworkProfile();
+      if (result.created) {
         print(
-          restored
-            ? 'Restored Claude account connector settings from the recovery journal.'
-            : 'No Claude account connector recovery journal was found; no settings were changed.'
+          `Initialized the empty Claude 3P profile at ${result.profileDirectory}.`
         );
-      },
-      async open(options, context) {
-        return openDesktopSession(
-          await desktopAdapter([options], context, platform)
+        print(
+          'Next: launch Claude Desktop, sign in, open one normal conversation, quit Claude Desktop, then run the Cowork evaluation.'
         );
-      },
-      async run(input, config, context) {
-        if (!input.prompt.trim())
-          throw new Error('Cowork cases require a non-empty input.');
-        return (
-          await collectClientBatch(
-            definition,
-            [{ caseId: 'single', trial: 0, input, config }],
-            context
-          )
-        )[0]!;
-      },
-    })
-  );
-  return definition;
+      } else {
+        print(`Claude 3P profile is ready at ${result.profileDirectory}.`);
+        print(
+          'If Claude Desktop is not signed in, launch it and complete sign-in before running the Cowork evaluation.'
+        );
+      }
+    },
+    // macOS first-party mode: the account connector settings a killed run
+    // left in its recovery journal.
+    async recover({ print, recoverStaleLock }) {
+      const restored = await restoreCoworkConnectors({ recoverStaleLock });
+      print(
+        restored
+          ? 'Restored Claude account connector settings from the recovery journal.'
+          : 'No Claude account connector recovery journal was found; no settings were changed.'
+      );
+    },
+    async open(options, context) {
+      return openDesktopSession(
+        await desktopAdapter([options], context, platform)
+      );
+    },
+    async run(input, config, context) {
+      if (!input.prompt.trim())
+        throw new Error('Cowork cases require a non-empty input.');
+      return (
+        await collectClientBatch(
+          definition,
+          [{ caseId: 'single', trial: 0, input, config }],
+          context
+        )
+      )[0]!;
+    },
+  });
+  return retriesTrials(definition);
 }
 export const COWORK_CLIENT = createCoworkClient();

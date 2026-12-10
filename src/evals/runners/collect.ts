@@ -94,7 +94,8 @@ export interface CollectShardOptions {
    * digest), `MST_PLUGIN_DIR` (where plugin packages are installed; default
    * the working directory), `MST_HEARTBEAT_MS` (default 15000),
    * `MST_COORDINATOR_SILENCE_MS` (how long without a coordinator line before
-   * no trial waits for a grant; default 60000) and `MST_TOKEN_RENEW_MS` (how long before expiry to ask again; default 120000).
+   * trials stop waiting for a grant; default 60000) and `MST_TOKEN_RENEW_MS`
+   * (how long before expiry to ask again; default 120000).
    */
   env?: Readonly<Record<string, string | undefined>>;
 }

@@ -4,7 +4,6 @@ import {
   lstat,
   mkdir,
   open,
-  readFile,
   realpath,
   rename,
   rm,
@@ -474,78 +473,6 @@ async function restartDesktop(
   throw new Error(
     `The desktop restart command (MST_DESKTOP_RESTART) failed after MST wrote the variant settings, ${failures.length} times: ${failures.join('; then ')}`
   );
-}
-
-/**
- * Diagnostics only: the processes Claude Desktop's install runs, grouped as
- * nonsecret facts: the executable's and its parent's file names, whether it
- * is a Chromium child (`--type`), was launched with a link, and which profile
- * (`--user-data-dir`) it names, with ages. Never an environment, path or other
- * argument.
- */
-async function claudeProcesses(profile: string | undefined): Promise<string> {
-  try {
-    const now = uptime();
-    const names = new Map<string, string>();
-    const rows: { key: string; age: number }[] = [];
-    const entries = (await readdir('/proc')).filter((entry) =>
-      /^\d+$/.test(entry)
-    );
-    const stats = new Map<string, { parent: string; age: number }>();
-    for (const entry of entries) {
-      try {
-        const stat = await readFile(`/proc/${entry}/stat`, 'utf8');
-        names.set(
-          entry,
-          stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'))
-        );
-        // Fields after the command name: 4 is the parent, 22 the start time.
-        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-        stats.set(entry, {
-          parent: fields[1] ?? '',
-          age: Math.round(now - Number(fields[19]) / 100),
-        });
-      } catch {
-        // Gone already.
-      }
-    }
-    for (const entry of entries) {
-      let argv: string[];
-      try {
-        argv = (await readFile(`/proc/${entry}/cmdline`, 'utf8'))
-          .split('\0')
-          .filter(Boolean);
-        // A running Chromium rewrites its title as one space-joined string.
-        if (argv.length === 1) argv = argv[0]!.split(' ');
-      } catch {
-        continue;
-      }
-      if (!argv[0]?.startsWith('/usr/lib/claude-desktop/')) continue;
-      const type = argv.find((arg) => arg.startsWith('--type='));
-      const dir = argv.find((arg) => arg.startsWith('--user-data-dir='));
-      const info = stats.get(entry);
-      const key = [
-        argv[0].split('/').at(-1),
-        type ? type.slice('--type='.length) : 'main',
-        `parent ${names.get(info?.parent ?? '') ?? '?'}`,
-        dir === undefined
-          ? 'no profile'
-          : profile && dir === `--user-data-dir=${profile}`
-            ? 'batch profile'
-            : 'other profile',
-        ...(argv.some((arg) => arg.startsWith('claude:')) ? ['link'] : []),
-      ].join(' ');
-      rows.push({ key, age: info?.age ?? -1 });
-    }
-    const groups = new Map<string, number[]>();
-    for (const { key, age } of rows)
-      groups.set(key, [...(groups.get(key) ?? []), age]);
-    return [...groups]
-      .map(([key, ages]) => `${ages.length}x ${key} [${ages.join(',')} s]`)
-      .join('; ');
-  } catch {
-    return "Claude's processes are unreadable";
-  }
 }
 
 /** One run of the restart command: why it failed, or undefined. */
@@ -1682,7 +1609,6 @@ export const coworkLinuxFirstParty: CoworkDesktop = {
           throw new ClientUnavailableError(
             "First-party Linux Cowork needs MST_DESKTOP_RESTART, an absolute path to the image's desktop restart command, to load the batch's connector settings."
           );
-        const before = await claudeProcesses(env.MST_COWORK_ACCOUNT_PROFILE);
         const step = async (
           name: string,
           run: () => Promise<unknown>
@@ -1690,12 +1616,9 @@ export const coworkLinuxFirstParty: CoworkDesktop = {
           try {
             await run();
           } catch (error) {
-            const processes = await claudeProcesses(
-              env.MST_COWORK_ACCOUNT_PROFILE
-            );
             // No trial was sent: each is recorded as not submitted.
             throw new ClientUnavailableError(
-              `Restarting Claude for the batch's connector settings failed at ${name}: ${error instanceof Error ? error.message : String(error)} (before the restart: ${before}; now: ${processes})`,
+              `Restarting Claude for the batch's connector settings failed at ${name}: ${error instanceof Error ? error.message : String(error)}`,
               { cause: error }
             );
           }

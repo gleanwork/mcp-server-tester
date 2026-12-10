@@ -277,8 +277,8 @@ export const SETTLE_PROGRAM = `(() => {
  * task page in the Chrome on `port`, so recovery does not depend on the
  * desktop that ran it. A question or a tool approval holds the task and
  * blocks Stop's interrupt, so open questions are skipped and approvals
- * declined first. Returns once the task's terminal
- * result is proved; throws when it cannot be within the deadline.
+ * declined first. Returns once the task's terminal result is proved; throws
+ * when it cannot be within the deadline.
  */
 async function settleCloudTaskInBrowser(
   port: number,
@@ -976,7 +976,7 @@ async function cloudSessionsSince(
   sinceMs: number
 ): Promise<Array<{ sessionId: string; initialMessage: string }>> {
   const found: Array<{ sessionId: string; initialMessage: string }> = [];
-  for (const session of (await listCloudSessions(port, 10)).slice(0, 10)) {
+  for (const session of await listCloudSessions(port, 10)) {
     if (!/^cse_[0-9A-Za-z_]+$/.test(session.id)) continue;
     // One provably idle since before then can't have started since.
     const activity = Date.parse(

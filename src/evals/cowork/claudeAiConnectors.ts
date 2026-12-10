@@ -734,7 +734,6 @@ function records(value: unknown): Record<string, unknown>[] {
   );
 }
 
-/** Validate actual exposure, not the model's claim about its own tools. */
 /**
  * MCP servers Claude itself adds to every cloud session, never account
  * connectors: no connector setting covers their tools, and some always ask
@@ -750,6 +749,7 @@ const CLAUDE_SESSION_SERVERS = [
   'widgets',
 ] as const;
 
+/** Validate actual exposure, not the model's claim about its own tools. */
 export function verifyCloudConnectorEvents(
   plan: CloudConnectorPlan,
   events: readonly { payload?: Record<string, unknown> }[]
@@ -861,10 +861,9 @@ export function verifyCloudConnectorEvents(
   const missing = loadedMissing.filter((tool) => !unloaded.includes(tool));
   // The connector policy covers its managed connectors' tools only; Claude's
   // built-in tools (a web fetch's URL prompt, say, or claude-code-remote's
-  // add_repo) are outside its scope.
-  // Record their prompts as client behavior rather than as a policy failure;
-  // HITL declines them. A request that names no tool counts against the
-  // policy.
+  // add_repo) are outside its scope. Record their prompts as client behavior
+  // rather than as a policy failure; HITL declines them. A request that names
+  // no tool counts against the policy.
   const requests = events
     .filter(
       (e) =>

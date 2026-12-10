@@ -271,7 +271,7 @@ describe('plugin-staged first-party Linux desktop', () => {
       await expect(session.refreshAccount!()).rejects.toMatchObject({
         name: 'ClientUnavailableError',
         message: expect.stringMatching(
-          /failed at settled probe: .*desktop_missing_or_ambiguous.*before the restart: .*; now: /
+          /failed at settled probe: .*desktop_missing_or_ambiguous/
         ),
       });
       expect(steps()).toEqual(['probe', 'restart', 'probe', 'probe']);
@@ -452,6 +452,46 @@ describe('plugin-staged first-party Linux desktop', () => {
     } finally {
       vi.mocked(Date.now).mockRestore();
     }
+  });
+
+  it('fails HITL when a decline scan fails after acting on the app', async () => {
+    runtime.exec.mockImplementationOnce(
+      (
+        _c: unknown,
+        _args: string[],
+        _o: unknown,
+        callback: (e: null, out: string) => void
+      ) => ({
+        stdin: {
+          on: vi.fn(),
+          end() {
+            callback(
+              null,
+              JSON.stringify({
+                status: 'failed',
+                action_count: 1,
+                duration_ms: 1,
+                error: 'approval_not_declined',
+              })
+            );
+          },
+        },
+      })
+    );
+    await expect(
+      coworkLinuxFirstParty.handleHitl({
+        deadlineAt: Date.now() + 60_000,
+        env,
+        questionsOnly: true,
+        declineApprovals: true,
+        pendingQuestion: async () => undefined,
+        isComplete: vi
+          .fn()
+          .mockResolvedValueOnce(false)
+          .mockResolvedValue(true),
+      })
+    ).rejects.toThrow();
+    expect(runtime.exec).toHaveBeenCalledOnce();
   });
 
   it('keeps going when a decline scan fails without acting, and never scans unless asked', async () => {

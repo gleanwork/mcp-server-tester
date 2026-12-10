@@ -484,9 +484,8 @@ export async function runDesktopBatch<Session>(
 const RETRIES_TRIALS = Symbol('mst.retriesTrials');
 
 /**
- * Marks a client whose trial, failed in a way `mst run --resume` would collect
- * again, the batch resets and runs once more, so the failure stays the
- * trial's.
+ * Marks a client whose batch retries a trial once, after a reset, when it
+ * fails in a way `mst run --resume` would collect again.
  */
 export function retriesTrials<T extends ClientDefinition>(definition: T): T {
   return Object.assign(definition, { [RETRIES_TRIALS]: true });
