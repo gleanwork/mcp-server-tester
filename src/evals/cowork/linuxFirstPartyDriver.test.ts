@@ -73,6 +73,10 @@ class AccountUi implements LinuxUi {
   extra: LinuxUiNode[] = [];
   scans = 0;
   keepDraft = false;
+  /** The prompt Send or Start task took; Claude empties the composer. */
+  sent?: string;
+  /** Claude ignores the submit press, as it once did on a GCE VM. */
+  ignoresSubmit = false;
   uncertain?: string;
   rendered?: (text: string) => string;
   afterPaste?: () => void;
@@ -123,6 +127,13 @@ class AccountUi implements LinuxUi {
     this.actions.push(target.name);
     if (target.name === this.uncertain)
       throw new LinuxUiError('action_acknowledgement_uncertain');
+    if (
+      [this.start.id, this.send.id].includes(target.id) &&
+      !this.ignoresSubmit
+    ) {
+      this.sent = this.prompt;
+      this.prompt = '';
+    }
     if (target.id === this.model.id) this.menu = true;
     if (this.options.some((option) => option.id === target.id)) {
       this.model.name = `Model: ${target.name.split(' ').slice(0, 2).join(' ')} Medium`;
@@ -138,6 +149,10 @@ class AccountUi implements LinuxUi {
     this.actions.push('paste');
     this.prompt += text;
     this.afterPaste?.();
+  }
+  async clear(): Promise<void> {
+    this.actions.push('clear');
+    this.prompt = '';
   }
   close(): void {
     /* The caller owns the transport. */
@@ -195,7 +210,7 @@ describe('first-party Linux workflow', () => {
       'paste',
       'Start task',
     ]);
-    expect(ui.prompt).toBe(prompt);
+    expect(ui.sent).toBe(prompt);
   });
 
   it('probes the empty hosted surface without Start task or any native action', async () => {
@@ -513,7 +528,7 @@ describe('first-party Linux workflow', () => {
       'long paragraph '.repeat(1000) +
       'unique tail 中文 https://example.com/a/b\n\n/Writing Style';
     expect(await submit(ui, prompt)).toMatchObject({ status: 'submitted' });
-    expect(ui.prompt).toBe(prompt);
+    expect(ui.sent).toBe(prompt);
   });
 
   it('pastes a long prompt a piece at a time, each once the last is in the composer', async () => {
@@ -526,7 +541,7 @@ describe('first-party Linux workflow', () => {
       status: 'submitted',
       action_count: 5,
     });
-    expect(ui.prompt).toBe(prompt);
+    expect(ui.sent).toBe(prompt);
     // 40 line breaks, at most 9 a paste; one action.
     expect(pastes).toHaveLength(5);
     expect(pastes.slice(1).every((at, i) => at - pastes[i]! >= 300)).toBe(true);
@@ -756,6 +771,67 @@ describe('first-party Linux workflow', () => {
       duration_ms: 250,
     });
     expect(ui.actions).toEqual(['open cowork', 'paste', 'Start task']);
+  });
+
+  it.each(['classic', 'unified'] as const)(
+    'clears its own prompt and fails when %s Claude never takes the submit press',
+    async (layout) => {
+      const ui = new AccountUi();
+      ui.layout = layout;
+      ui.ignoresSubmit = true;
+      const submitControl =
+        layout === 'classic' ? 'Start task' : 'Send message';
+      expect(await submit(ui)).toEqual({
+        status: 'failed',
+        error: 'submission_not_taken',
+        action_count: 6,
+        duration_ms: 20_000,
+      });
+      expect(ui.actions.slice(-2)).toEqual([submitControl, 'clear']);
+      expect(ui.actions.filter((action) => action === submitControl)).toEqual([
+        submitControl,
+      ]);
+      expect(ui.prompt).toBe('');
+    }
+  );
+
+  it('leaves an unchanged composer to session binding when Claude starts the task', async () => {
+    const ui = new AccountUi();
+    ui.ignoresSubmit = true;
+    ui.afterPaste = () => {
+      ui.onSnapshot = () => {
+        if (ui.actions.includes('Start task'))
+          ui.extra = [node('stop', 'Stop task')];
+      };
+    };
+    expect(await submit(ui)).toMatchObject({
+      status: 'submitted',
+      action_count: 5,
+    });
+    expect(ui.actions).not.toContain('clear');
+  });
+
+  it('leaves a lost press to session binding when a scan after it fails', async () => {
+    class FailingScanUi extends AccountUi {
+      override async snapshot(): Promise<readonly LinuxUiNode[]> {
+        if (this.actions.includes('Start task'))
+          throw new LinuxUiError('accessibility_scan_timeout');
+        return super.snapshot();
+      }
+    }
+    const ui = new FailingScanUi();
+    ui.ignoresSubmit = true;
+    expect(await submit(ui)).toMatchObject({ status: 'submitted' });
+    expect(ui.actions).not.toContain('clear');
+  });
+
+  it('leaves a lost press to session binding when the deadline is too close to tell', async () => {
+    const ui = new AccountUi();
+    ui.ignoresSubmit = true;
+    expect(await run('submit', ui, { prompt: 'query' }, 10_000)).toMatchObject({
+      status: 'submitted',
+    });
+    expect(ui.actions).not.toContain('clear');
   });
 
   it('resets by opening one empty task without submitting', async () => {

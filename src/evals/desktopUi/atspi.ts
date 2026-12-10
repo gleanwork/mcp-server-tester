@@ -403,6 +403,32 @@ export async function connectAtspiDesktopUi(
         throw error;
       }
     },
+    /** Select all, then one BackSpace, in the focused control. */
+    async clearText(node) {
+      const focused = await bus.call({
+        ...reference(node),
+        interface: ATSPI_COMPONENT,
+        member: 'GrabFocus',
+      });
+      if (focused !== true) throw new DesktopUiError('composer_not_focused');
+      let unlock: Promise<void> | undefined;
+      function releaseModifiers(): Promise<void> {
+        unlock ??= keyboard(1 << 2, 6, true); // UNLOCKMODIFIERS, Control
+        return unlock;
+      }
+      modifierCleanup = releaseModifiers;
+      try {
+        await keyboard(1 << 2, 5); // LOCKMODIFIERS, Control
+        await keyboard(0x61, 3); // SYM, a — select all
+      } finally {
+        try {
+          await releaseModifiers();
+        } finally {
+          modifierCleanup = undefined;
+        }
+      }
+      await keyboard(0xff08, 3); // SYM, BackSpace
+    },
     async openLink(url, failure) {
       await open(url, failure);
     },

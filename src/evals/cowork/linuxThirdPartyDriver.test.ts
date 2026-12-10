@@ -136,6 +136,10 @@ class FakeUi implements LinuxUi {
     this.prompt = (this.prompt ?? '') + text;
   }
 
+  async clear(): Promise<void> {
+    throw new Error('the managed driver never clears the composer');
+  }
+
   async openCowork(): Promise<void> {
     throw new Error('the managed driver never opens the hosted Cowork URL');
   }

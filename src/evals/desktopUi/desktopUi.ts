@@ -34,6 +34,11 @@ export interface DesktopUi {
   reveal(node: DesktopUiNode): Promise<void>;
   /** Enters `text` in a control, once. The caller reads the result back. */
   enterText(node: DesktopUiNode, text: string): Promise<void>;
+  /**
+   * Empties a text control, once: selects all of its text and deletes it.
+   * Never presses Return. The caller reads the result back.
+   */
+  clearText(node: DesktopUiNode): Promise<void>;
   /** Hands `url` to the app, once. Fails with `DesktopUiError(failure)`. */
   openLink(url: string, failure: string): Promise<void>;
   /** Stops input. Only releasing held keys may take longer, by one second. */

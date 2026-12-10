@@ -1029,6 +1029,15 @@ First-party Linux reset first ends an
 active task, proved by its terminal result: `Skip` on each open question page,
 then `Stop`, and, if the desktop cannot, from claude.ai through the source host.
 It opens a new-task link only when no Stop control is present.
+First-party Linux presses `Send message` (or `Start task`) once, then waits up
+to 20 seconds for Claude to take the prompt, which empties the composer. If
+every scan in that time shows the whole prompt and no Stop control, Claude
+never took the press: MST clears its own unsent prompt (select all, then
+BackSpace; never Return), fails the case with `submission_not_taken` and never
+presses again. Claude keeps a draft across a reset and a restart, so a left
+prompt would fail the reset before every later case. A failed
+scan, a Stop control or too little time left to wait leaves the case to
+session binding, as before.
 Before reset, first-party diagnosis captures a bounded accessibility dump, not
 a screenshot. The Linux adapter also collects native log tails and system state.
 Third-party diagnosis includes a screenshot (When something fails, in

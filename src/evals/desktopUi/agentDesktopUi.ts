@@ -246,6 +246,29 @@ export function agentDesktopUi(
         throw agentDesktopUiError(error, true);
       }
     },
+    async clearText(node) {
+      const found = ref(node);
+      if (host.textEntry === 'paste') {
+        // An editor that ignores a set value ignores an empty one too.
+        try {
+          await desktop.focus(found);
+        } catch {
+          throw new DesktopUiError('composer_not_focused');
+        }
+        try {
+          await desktop.press('ctrl+a');
+          await desktop.press('backspace');
+        } catch (error) {
+          throw agentDesktopUiError(error, true);
+        }
+        return;
+      }
+      try {
+        await desktop.setValue(found, '');
+      } catch (error) {
+        throw agentDesktopUiError(error, true);
+      }
+    },
     async openLink(url, failure) {
       await host.open(url, failure);
     },
