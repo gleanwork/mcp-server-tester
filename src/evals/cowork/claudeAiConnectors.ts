@@ -734,6 +734,78 @@ function records(value: unknown): Record<string, unknown>[] {
   );
 }
 
+function record(value: unknown): Record<string, unknown> | undefined {
+  return records([value])[0];
+}
+
+/**
+ * What the `mcp_set_servers` among `events` that Claude acknowledged without
+ * errors bound, together: each server's tools it doesn't deny (for servers a
+ * call lists tools for, as the latest call lists them), and the servers a call
+ * removed and none bound again.
+ */
+function lateBoundServers(
+  events: readonly { payload?: Record<string, unknown> }[]
+): { tools: Map<string, string[]>; removed: string[] } | undefined {
+  let bound: ReturnType<typeof lateBoundServers>;
+  // Each request awaiting its response, by ID: calls can overlap. One
+  // without an ID can't be matched to its response, so it binds nothing.
+  const pending = new Map<string, Record<string, unknown>>();
+  for (const { payload } of events) {
+    const request = record(payload?.request);
+    const servers = record(request?.servers);
+    if (
+      payload?.type === 'control_request' &&
+      request?.subtype === 'mcp_set_servers' &&
+      servers &&
+      typeof payload.request_id === 'string'
+    )
+      pending.set(payload.request_id, servers);
+    const response = record(payload?.response);
+    const result = record(response?.response);
+    const id = response?.request_id;
+    const sent = typeof id === 'string' ? pending.get(id) : undefined;
+    if (payload?.type !== 'control_response' || !response || !sent) continue;
+    pending.delete(id as string);
+    if (
+      response.subtype === 'success' &&
+      result &&
+      Object.keys(record(result.errors) ?? {}).length === 0
+    ) {
+      const tools = new Map<string, string[]>();
+      for (const [server, value] of Object.entries(sent)) {
+        const listed = records(record(value)?.tools);
+        if (!listed.length) continue;
+        tools.set(
+          server,
+          listed
+            .filter(
+              (tool) =>
+                typeof tool.name === 'string' &&
+                tool.permission_policy !== 'always_deny'
+            )
+            .map((tool) => tool.name as string)
+        );
+      }
+      const removed = Array.isArray(result.removed)
+        ? result.removed.filter(
+            (name): name is string => typeof name === 'string'
+          )
+        : [];
+      bound ??= { tools: new Map(), removed: [] };
+      for (const server of removed) {
+        bound.tools.delete(server);
+        if (!bound.removed.includes(server)) bound.removed.push(server);
+      }
+      for (const [server, names] of tools) {
+        bound.tools.set(server, names);
+        bound.removed = bound.removed.filter((name) => name !== server);
+      }
+    }
+  }
+  return bound;
+}
+
 /**
  * MCP servers Claude itself adds to every cloud session, never account
  * connectors: no connector setting covers their tools, and some always ask
@@ -754,20 +826,41 @@ export function verifyCloudConnectorEvents(
   plan: CloudConnectorPlan,
   events: readonly { payload?: Record<string, unknown> }[]
 ) {
-  const init = events
-    .filter((e) => e.payload?.type === 'system' && e.payload.subtype === 'init')
-    .at(-1)?.payload;
+  let initAt = -1;
+  events.forEach((e, index) => {
+    if (e.payload?.type === 'system' && e.payload.subtype === 'init')
+      initAt = index;
+  });
+  const init = events[initAt]?.payload;
   if (!init || !Array.isArray(init.tools))
     throw new Error('Cloud session has no tool inventory to verify.');
   const observed = new Set(
     init.tools.filter((tool): tool is string => typeof tool === 'string')
   );
-  const pendingServers = records(init.mcp_servers)
+  let pendingServers = records(init.mcp_servers)
     .filter(
       (server): server is { name: string; status: 'pending' } =>
         server?.status === 'pending' && typeof server.name === 'string'
     )
     .map((server) => server.name);
+  // Claude can bind the account's connectors after init. Init then lists the
+  // servers the session started with; the session runs with the bound ones.
+  const bound = lateBoundServers(events.slice(initAt + 1));
+  if (bound) {
+    const replaced = [...bound.tools.keys(), ...bound.removed];
+    for (const tool of [...observed])
+      if (replaced.some((server) => tool.startsWith(`mcp__${server}__`)))
+        observed.delete(tool);
+    for (const [server, tools] of bound.tools)
+      for (const tool of tools) observed.add(`mcp__${server}__${tool}`);
+    // Init can name a pending server by its display name.
+    pendingServers = pendingServers.filter(
+      (server) =>
+        !replaced.some(
+          (name) => name === server || plan.serverDisplayNames[name] === server
+        )
+    );
+  }
   const searchIds = new Set<string>();
   const invoked = new Set<string>();
   for (const event of events) {
