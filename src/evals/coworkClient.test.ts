@@ -3922,7 +3922,13 @@ describe('first-party Cowork through client sessions', () => {
         trial: 0,
         input: { prompt: 'Find the report' },
       });
-      expect(result.error).toMatch(/permission rejected|refusing to guess/);
+      // A session with another prompt is never bound: the trial waits for
+      // its own until the deadline.
+      expect(result.error).toMatch(
+        outcome === 'binds'
+          ? /permission rejected/
+          : /No matching Claude session found/
+      );
       expect(boundary.submissions).toBe(1);
       expect(boundary.patches).toHaveLength(1);
       if (outcome === 'binds') {
@@ -3954,7 +3960,7 @@ describe('first-party Cowork through client sessions', () => {
       });
       expect(boundary.resets).toBe(0);
     },
-    15_000
+    30_000
   );
 
   it.each(['initial', 'late'] as const)(

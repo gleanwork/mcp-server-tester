@@ -317,8 +317,12 @@ Where a run's trials are collected, chosen with `--runner`: `local` (in the `mst
 _Avoid_: environment (that is what the client acts on), sandbox, backend, target
 
 **Shard**:
-One machine's part of a run's trials, to collect, or to grade (a **grade shard**, `mst grade --runner`). Trials are split by case, so a case's variants and trials all run on one shard.
+One machine's part of a run's trials, to collect, or to grade (a **grade shard**, `mst grade --runner`). Trials are split by case, so a case's variants and trials all run on one shard, unless the run is split by variant (a **round**).
 _Avoid_: partition, worker (for the slice)
+
+**Round**:
+With `--runner-option split=variant`, the part of a run's collection that runs one variant with one set of client settings over every shard. Each round's shards end before the next round's start, so state a client shares between machines, such as a first-party Cowork account's connectors, changes once per round ([ADR 0019](docs/adr/0019-a-run-can-collect-one-variant-at-a-time.md)).
+_Avoid_: phase (a run's collect and grade stages), wave
 
 **Worker**:
 The process that runs a shard on its machine with the same code a local run uses: `mst collect` collects its trials, and `mst grade-shard` grades them.

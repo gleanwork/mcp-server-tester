@@ -119,6 +119,26 @@ it('binds the only new session when Claude changed its stored prompt, recording 
     )
   ).toEqual([only]);
 });
+it('binds only the exact session when told to, waiting past others for it', async () => {
+  const f = await fixture();
+  const options = {
+    dataDir: f.root,
+    snapshot: new Map(),
+    startedAtMs: f.startedAtMs,
+    exactPrompt: f.prompt,
+    exactPromptOnly: true,
+    timeoutMs: 3000,
+  };
+  // Another shard's new sessions, one or two: neither binds.
+  await f.session('sibling', 'another shard prompt');
+  expect(await findMatchingClaudeSessions(options)).toEqual([]);
+  await f.session('sibling2', 'a third shard prompt');
+  expect(await findMatchingClaudeSessions(options)).toEqual([]);
+  const own = f.session('own');
+  const bound = await waitForClaudeSession(options);
+  expect(bound.candidate.metadataPath).toBe(await own);
+  expect(bound.binding).toEqual({ kind: 'exact-initial-prompt' });
+});
 it('prefers an exact session, and fails two new sessions without one as ambiguous', async () => {
   const f = await fixture();
   const options = {

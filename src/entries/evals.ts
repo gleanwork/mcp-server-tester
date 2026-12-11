@@ -97,6 +97,7 @@ export type {
   Runner,
   RunnerContext,
   RunnerKeep,
+  RunnerSplit,
   Machine,
   WorkerChannel,
   CoordinatorMachine,

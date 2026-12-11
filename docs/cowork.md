@@ -250,6 +250,19 @@ plugin must classify the effective requests, including variants, and refuse
 mixed first-party/third-party work before acquiring credentials or cloud
 resources.
 
+To run first-party trials on more than one shard, run with
+`--runner-option split=variant` and give the shards one
+`createCoworkAccountPool` (same options, without `bundle`) on the source host.
+Each shard attaches with its own bundle (`pool.attach(bundle)`), which must have
+one set of settings in all its batches, and gets a controller with the same
+protocol. The shards of a round share one connector configuration: the first to
+prepare applies it, the others join it, and the last to restore puts the account
+back. Each shard's tasks are its own in the journal. A shard lost while it holds
+the account keeps the account and the journal for Cowork recovery. Call
+`pool.close()` after every shard closed or disconnected; it rejects when it
+keeps the lease and journal
+([ADR 0019](./adr/0019-a-run-can-collect-one-variant-at-a-time.md)).
+
 The plugin relays only the fixed `mst.cowork-cloud-control/v1` protocol over its
 existing worker channel and a same-UID private Unix socket. The Linux worker
 uses `MST_COWORK_CLOUD_CONTROL_SOCKET`. This relay exposes no Chrome cookies,

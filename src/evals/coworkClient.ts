@@ -698,6 +698,7 @@ async function desktopAdapter(
       const match = {
         dataDir,
         exactPrompt: request.input.prompt,
+        exactPromptOnly: platform.bindSession !== undefined,
         snapshot,
         startedAtMs,
       };

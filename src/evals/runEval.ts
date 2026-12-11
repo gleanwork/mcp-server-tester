@@ -1782,6 +1782,7 @@ export async function resumeRun(
     name?: string;
     shards?: number;
     keep?: string;
+    split?: string;
     options?: Record<string, unknown>;
   };
   const runner = options.runner ?? recorded.name ?? LOCAL_RUNNER;
@@ -1799,6 +1800,7 @@ export async function resumeRun(
         ...recorded.options,
         shards: recorded.shards,
         keep: recorded.keep,
+        split: recorded.split,
       }).flatMap(([key, value]) =>
         value === undefined ? [] : [[key, String(value)]]
       )
