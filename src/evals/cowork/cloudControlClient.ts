@@ -8,13 +8,19 @@ import {
   type CoworkCloudControlCommand,
 } from './cloudControlProtocol.js';
 
-/** How long one call may take before the transport counts as lost. */
-const CALL_TIMEOUT_MS = 120_000;
+/**
+ * How long one call may take before the transport counts as lost, which
+ * costs the shard every trial after it. One claude.ai read the source makes
+ * can take nearly four minutes when claude.ai refuses it transiently (four
+ * 30-second attempts, a minute of waits between them, and a tab reload
+ * before each retry), and a call can make several.
+ */
+const CALL_TIMEOUT_MS = 6 * 60_000;
 /**
  * Ending a task from claude.ai waits for its terminal result (up to three
  * minutes) and proves it with account reads that retry transient refusals.
  */
-const SETTLE_TIMEOUT_MS = 6 * 60_000;
+const SETTLE_TIMEOUT_MS = 10 * 60_000;
 
 /** Worker-only, fixed domain RPC. Never falls back to local Chrome or permissions. */
 export function createCoworkCloudControlClient(
