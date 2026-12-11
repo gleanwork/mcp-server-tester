@@ -278,6 +278,89 @@ describe('plugin-staged first-party Linux desktop', () => {
       await session.dispose();
     });
 
+    /** Fails the first reset with the given code. */
+    function failReset(error: string): void {
+      const driver = runtime.exec.getMockImplementation()! as Exec;
+      let resets = 0;
+      runtime.exec.mockImplementation((command, args, options, callback) =>
+        (args as string[]).includes('reset') && ++resets === 1
+          ? {
+              stdin: {
+                on: vi.fn(),
+                end: () => {
+                  (callback as (error: null, stdout: string) => void)(
+                    null,
+                    JSON.stringify({
+                      status: 'failed',
+                      error,
+                      action_count: 1,
+                      duration_ms: 1,
+                    })
+                  );
+                },
+              },
+            }
+          : driver(command, args, options, callback)
+      );
+    }
+    const resetEnv = { ...env, MST_DESKTOP_RESTART: restart };
+    async function failedReset(): Promise<unknown> {
+      return coworkLinuxFirstParty.reset!({
+        deadlineAt: Date.now() + 60_000,
+        env: resetEnv,
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    }
+
+    it('restarts Claude once when a reset finds it unclean, then opens the empty task', async () => {
+      const session = await prepare({ MST_DESKTOP_RESTART: restart });
+      // Another Claude window: no single composer.
+      failReset('composer_missing_or_ambiguous');
+      const error = await failedReset();
+      expect(error).toBeInstanceOf(Error);
+      await expect(
+        session.recoverReset!(error, Date.now() + 60_000)
+      ).resolves.toBe(true);
+      expect(steps()).toEqual([
+        'probe',
+        'reset',
+        'restart',
+        'probe',
+        'probe',
+        'reset',
+      ]);
+      await session.dispose();
+    });
+
+    it('fails the reset, naming why, when the restart does not recover Claude', async () => {
+      const session = await prepare({ MST_DESKTOP_RESTART: restart });
+      failReset('composer_missing_or_ambiguous');
+      const error = await failedReset();
+      failProbes([2], 'desktop_missing_or_ambiguous');
+      await expect(
+        session.recoverReset!(error, Date.now() + 60_000)
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(
+          /^Cowork reset failed \(composer_missing_or_ambiguous\); restarting Claude didn't recover it: .*failed at settled probe/
+        ),
+      });
+      expect(steps()).toEqual(['probe', 'reset', 'restart', 'probe', 'probe']);
+      await session.dispose();
+    });
+
+    it('never restarts for a reset held by a running task', async () => {
+      const session = await prepare({ MST_DESKTOP_RESTART: restart });
+      failReset('first_party_task_running');
+      const error = await failedReset();
+      await expect(
+        session.recoverReset!(error, Date.now() + 60_000)
+      ).resolves.toBe(false);
+      expect(steps()).toEqual(['probe', 'reset']);
+      await session.dispose();
+    });
+
     it('never restarts without an absolute restart command', async () => {
       const session = await prepare({ MST_DESKTOP_RESTART: 'restart-desktop' });
       await expect(session.refreshAccount!()).rejects.toMatchObject({

@@ -1297,6 +1297,16 @@ export function coworkClaudeAi(
                 },
               }
             : {}),
+          ...(session.recoverReset
+            ? {
+                // A restart doesn't end a cloud task: only one proven over
+                // may leave Claude for it.
+                async recoverReset(error: unknown, deadlineAt: number) {
+                  await configuration?.confirmTaskComplete();
+                  return session.recoverReset!(error, deadlineAt);
+                },
+              }
+            : {}),
           dispose,
         };
       }

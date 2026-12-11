@@ -579,10 +579,26 @@ function receipt(stdout: string): Receipt | undefined {
 
 type LinuxCoworkMode = 'third-party' | 'first-party';
 
+/**
+ * A first-party reset that found Claude unclean: a scan that timed out, or
+ * not exactly one empty composer with its Model control, as when another
+ * Claude window or a leftover panel is open. A restart can recover it. A task
+ * still running is not among them: a restart doesn't end it.
+ */
+const FIRST_PARTY_RECOVERABLE_RESETS = new Set([
+  'accessibility_scan_timeout',
+  'accessibility_tree_budget',
+  'desktop_missing_or_ambiguous',
+  'first_party_cowork_not_ready',
+  'composer_missing_or_ambiguous',
+  'model_control_missing_or_ambiguous',
+  'composer_not_empty',
+]);
+
 /** Only explicit, bounded reset receipts can trigger a desktop restart. */
 class LinuxCoworkRecoverableResetError extends CoworkDriverError {
   constructor(
-    readonly code: 'accessibility_scan_timeout' | 'draft_not_cleared',
+    readonly code: string,
     message: string,
     telemetry?: CoworkDriverTelemetry
   ) {
@@ -720,10 +736,12 @@ async function execute(
       : undefined;
     if (
       mode === 'reset' &&
-      driverMode === 'third-party' &&
       record?.status === 'failed' &&
-      (record.errorCode === 'accessibility_scan_timeout' ||
-        record.errorCode === 'draft_not_cleared') &&
+      record.errorCode !== undefined &&
+      (driverMode === 'third-party'
+        ? record.errorCode === 'accessibility_scan_timeout' ||
+          record.errorCode === 'draft_not_cleared'
+        : FIRST_PARTY_RECOVERABLE_RESETS.has(record.errorCode)) &&
       record.action_count <= (options.maxActions ?? 24)
     )
       throw new LinuxCoworkRecoverableResetError(
@@ -1562,6 +1580,60 @@ export const coworkLinuxFirstParty: CoworkDesktop = {
       throw error;
     }
     const app = await installedCoworkApp();
+    /**
+     * Relaunches Claude through the image's restart command, then checks that
+     * exactly one Claude stays up with an empty composer, naming the failed
+     * step. No trial is sent while it runs.
+     */
+    async function relaunchClaude(why: string): Promise<void> {
+      const command = env.MST_DESKTOP_RESTART;
+      if (!command || !isAbsolute(command))
+        throw new ClientUnavailableError(
+          `First-party Linux Cowork needs MST_DESKTOP_RESTART, an absolute path to the image's desktop restart command, to restart Claude ${why}.`
+        );
+      const step = async (
+        name: string,
+        run: () => Promise<unknown>
+      ): Promise<void> => {
+        try {
+          await run();
+        } catch (error) {
+          // No trial was sent: each is recorded as not submitted.
+          throw new ClientUnavailableError(
+            `Restarting Claude ${why} failed at ${name}: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error }
+          );
+        }
+      };
+      const probe = (): Promise<unknown> =>
+        execute(
+          'probe',
+          {},
+          { deadlineAt: Date.now() + 15_000, maxActions: 1, env },
+          'first-party'
+        );
+      await step('restart', () =>
+        restartDesktop(command, { ...process.env, ...env })
+      );
+      await step('account runtime check', () => checkAccountRuntime(env));
+      // The restart returns once the composer is up; its model control can
+      // render a moment later. A probe is read-only, so wait for one to pass.
+      await step('probe', async () => {
+        const until = Date.now() + 45_000;
+        for (;;) {
+          try {
+            return await probe();
+          } catch (error) {
+            if (Date.now() >= until) throw error;
+            await delay(2_000);
+          }
+        }
+      });
+      // A Claude left over from before the restart registers on the
+      // accessibility bus seconds later: probe again once that would show.
+      await delay(15_000);
+      await step('settled probe', probe);
+    }
     return {
       ...(app ? { app } : {}),
       /**
@@ -1575,53 +1647,37 @@ export const coworkLinuxFirstParty: CoworkDesktop = {
        * Then check that exactly one Claude stays up, naming the failed step.
        */
       async refreshAccount() {
-        const command = env.MST_DESKTOP_RESTART;
-        if (!command || !isAbsolute(command))
-          throw new ClientUnavailableError(
-            "First-party Linux Cowork needs MST_DESKTOP_RESTART, an absolute path to the image's desktop restart command, to load the batch's connector settings."
-          );
-        const step = async (
-          name: string,
-          run: () => Promise<unknown>
-        ): Promise<void> => {
-          try {
-            await run();
-          } catch (error) {
-            // No trial was sent: each is recorded as not submitted.
-            throw new ClientUnavailableError(
-              `Restarting Claude for the batch's connector settings failed at ${name}: ${error instanceof Error ? error.message : String(error)}`,
-              { cause: error }
-            );
-          }
-        };
-        const probe = (): Promise<unknown> =>
-          execute(
-            'probe',
+        await relaunchClaude("for the batch's connector settings");
+      },
+      /**
+       * One fallback for a reset that found Claude unclean (a scan that
+       * timed out, no single empty composer, another Claude window): restart
+       * Claude as `refreshAccount` does, then open the empty task. A reset
+       * held by a running task is not recovered: a restart doesn't end it.
+       */
+      async recoverReset(error: unknown, _deadlineAt: number) {
+        if (!(error instanceof LinuxCoworkRecoverableResetError)) return false;
+        process.stderr.write(
+          `[mst:cowork] reset failed (${error.code}), restarting Claude once\n`
+        );
+        try {
+          // Each step of the relaunch has its own bound; the reset after it
+          // gets a normal reset's time, whatever the relaunch took.
+          await relaunchClaude('after a failed reset');
+          await execute(
+            'reset',
             {},
-            { deadlineAt: Date.now() + 15_000, maxActions: 1, env },
+            { deadlineAt: Date.now() + 60_000, maxActions: 2, env },
             'first-party'
           );
-        await step('restart', () =>
-          restartDesktop(command, { ...process.env, ...env })
-        );
-        await step('account runtime check', () => checkAccountRuntime(env));
-        // The restart returns once the composer is up; its model control can
-        // render a moment later. A probe is read-only, so wait for one to pass.
-        await step('probe', async () => {
-          const until = Date.now() + 45_000;
-          for (;;) {
-            try {
-              return await probe();
-            } catch (error) {
-              if (Date.now() >= until) throw error;
-              await delay(2_000);
-            }
-          }
-        });
-        // A Claude left over from before the restart registers on the
-        // accessibility bus seconds later: probe again once that would show.
-        await delay(15_000);
-        await step('settled probe', probe);
+        } catch (cause) {
+          throw new CoworkDriverError(
+            `Cowork reset failed (${error.code}); restarting Claude didn't recover it: ${cause instanceof Error ? cause.message : String(cause)}`,
+            error.telemetry
+          );
+        }
+        process.stderr.write('[mst:cowork] verified Claude after restart\n');
+        return true;
       },
       async dispose() {
         // The plugin owns the profile and its cleanup; source control owns policy.
