@@ -146,6 +146,23 @@ describe('signIn (authorization code)', () => {
     expect(auth.revoked).toEqual([first.refreshToken]);
   });
 
+  it("replaces an older grant of the same client without revoking it, so the new one isn't revoked too", async () => {
+    const auth = fakeAuthServer();
+    const fixed = target(auth, {
+      auth: {
+        type: 'oauth',
+        issuer: auth.origin,
+        client: async () => ({ clientId: 'installed-app' }),
+      },
+    });
+    await signIn(fixed, store, approvingIO(auth), { fetch: auth.fetch });
+    const second = await signIn(fixed, store, approvingIO(auth), {
+      fetch: auth.fetch,
+    });
+    expect(auth.revoked).toEqual([]);
+    expect(await store.get('acme.vendor')).toEqual(second);
+  });
+
   it('fails without a client when the server offers no registration', async () => {
     const auth = fakeAuthServer();
     const noDcr: typeof auth.fetch = async (input, init) => {
