@@ -4,6 +4,43 @@
 
 
 
+
+## v2.0.0-rc.7 (2026-12-11)
+
+#### :rocket: Enhancement
+* [#650](https://github.com/gleanwork/mcp-server-tester/pull/650) feat(chatgpt): match rendered Markdown prompts with promptWhitespace renderedText ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#644](https://github.com/gleanwork/mcp-server-tester/pull/644) feat(chatgpt): opt-in promptWhitespace lineEdges for Markdown-parsed Linux prompts ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#616](https://github.com/gleanwork/mcp-server-tester/pull/616) feat(cowork): save a first-party task's output files beside its transcript ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#632](https://github.com/gleanwork/mcp-server-tester/pull/632) feat(report): show the MST mark in the report header ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+
+#### :bug: Bug Fix
+* [#662](https://github.com/gleanwork/mcp-server-tester/pull/662) fix(cowork): keep Cowork failures inside one trial ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#661](https://github.com/gleanwork/mcp-server-tester/pull/661) fix(judges): accept magnitude as the verdict strength in staged judges ([@satvik-nayak-glean](https://github.com/satvik-nayak-glean))
+* [#651](https://github.com/gleanwork/mcp-server-tester/pull/651) fix(chatgpt): ignore code-fence info strings in renderedText native matches ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#649](https://github.com/gleanwork/mcp-server-tester/pull/649) fix(chatgpt): match native prompts outside inline code spans and decode \< ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#648](https://github.com/gleanwork/mcp-server-tester/pull/648) fix(chatgpt): unwrap native email autolinks and links inside literal brackets ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#646](https://github.com/gleanwork/mcp-server-tester/pull/646) fix(chatgpt): accept literal bracketed text beside unwrapped native autolinks ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#643](https://github.com/gleanwork/mcp-server-tester/pull/643) fix(chatgpt): match exact Linux plain-line prompts and line-initial whitespace entities ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#642](https://github.com/gleanwork/mcp-server-tester/pull/642) fix(chatgpt): recognize bounded native prompt serialization ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#641](https://github.com/gleanwork/mcp-server-tester/pull/641) fix(chatgpt): preserve verified composer paragraph boundaries ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#631](https://github.com/gleanwork/mcp-server-tester/pull/631) fix(report): center the case detail dialog ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+
+#### :house: Internal
+* [#660](https://github.com/gleanwork/mcp-server-tester/pull/660) fix(deps): bump cross-spawn from 7.0.6 to 7.1.2 in /website ([@dependabot[bot]](https://github.com/apps/dependabot))
+* [#659](https://github.com/gleanwork/mcp-server-tester/pull/659) fix(deps): bump ws from 8.22.2 to 8.23.1 in /website ([@dependabot[bot]](https://github.com/apps/dependabot))
+* [#658](https://github.com/gleanwork/mcp-server-tester/pull/658) fix(deps): bump terser from 5.51.2 to 5.51.4 in /website ([@dependabot[bot]](https://github.com/apps/dependabot))
+* [#657](https://github.com/gleanwork/mcp-server-tester/pull/657) fix(deps): bump http-proxy-middleware from 2.0.11 to 2.0.12 in /website ([@dependabot[bot]](https://github.com/apps/dependabot))
+* [#656](https://github.com/gleanwork/mcp-server-tester/pull/656) fix(deps): bump dompurify from 3.4.17 to 3.5.1 in /website ([@dependabot[bot]](https://github.com/apps/dependabot))
+* [#654](https://github.com/gleanwork/mcp-server-tester/pull/654) fix(deps): bump fast-xml-parser from 5.12.0 to 5.12.1 ([@dependabot[bot]](https://github.com/apps/dependabot))
+* [#636](https://github.com/gleanwork/mcp-server-tester/pull/636) fix(deps-dev): bump fast-uri from 3.1.8 to 3.1.9 in /examples/filesystem-server ([@dependabot[bot]](https://github.com/apps/dependabot))
+* [#629](https://github.com/gleanwork/mcp-server-tester/pull/629) fix(deps): bump fast-uri from 3.1.8 to 3.1.9 in /examples/basic-playwright-usage ([@dependabot[bot]](https://github.com/apps/dependabot))
+
+#### Committers: 4
+- Chenhao Yang ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+- Nikhil Pitta ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+- Satvik Nayak ([@satvik-nayak-glean](https://github.com/satvik-nayak-glean))
+- Steve Calvert ([@steve-calvert-glean](https://github.com/steve-calvert-glean))
+
 ## v2.0.0-rc.6 (2026-12-03)
 
 #### :bug: Bug Fix
