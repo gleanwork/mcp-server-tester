@@ -107,6 +107,45 @@ describe('desktopReady', () => {
     expect(desktop.pressed).toEqual(['Continue']);
   });
 
+  it('presses Continue when a signed-out launch shows the prompt before the gateway notice', async () => {
+    // Observed on Linux Claude Desktop 18.35363.2: a signed-out launch shows
+    // the new-task screen for under a second, then the gateway notice.
+    const desktop = new FakeDesktop();
+    const notice = [
+      node(
+        'static',
+        'Your organization has set up Claude to run through a custom inference gateway. No Claude.ai account needed.'
+      ),
+      node('button', 'Continue'),
+    ];
+    let continued = false;
+    desktop.press = async (target) => {
+      desktop.pressed.push(target.name);
+      continued ||= target.name === 'Continue';
+      return true;
+    };
+    desktop.screen = () => {
+      if (continued) return [PROMPT, START];
+      if (desktop.time < 1000) return [];
+      if (desktop.time < 2000) return [PROMPT, START];
+      if (desktop.time < 3000) return [];
+      return notice;
+    };
+    await expect(
+      desktopReady(desktop, desktop.options())
+    ).resolves.toBeUndefined();
+    expect(desktop.pressed).toEqual(['Continue']);
+  });
+
+  it('counts the prompt only once it has stayed up', async () => {
+    const desktop = new FakeDesktop();
+    desktop.screen = () => (desktop.time < 1000 ? undefined : [PROMPT]);
+    await expect(
+      desktopReady(desktop, desktop.options())
+    ).resolves.toBeUndefined();
+    expect(desktop.time).toBe(4000);
+  });
+
   it('waits out a gateway notice shown over a prompt already on the bus', async () => {
     const desktop = new FakeDesktop();
     const notice = [
