@@ -697,17 +697,39 @@ describe('caller-owned Linux Cowork desktop', () => {
     );
     expect(child.exec.mock.calls[1]?.[2].timeout).toBeLessThanOrEqual(10_000);
   });
-  it('fails fast when the bound task waits on an AskUserQuestion answer', async () => {
-    const pending = linuxCoworkPlatform.handleHitl({
-      ...options(),
-      isComplete: async () => false,
-      awaitingUser: async () => true,
-    });
-    await expect(pending).rejects.toBeInstanceOf(CoworkUserQuestionError);
-    await expect(pending).rejects.toMatchObject({ kind: 'awaiting-user' });
-    // No approval click is attempted for a question.
-    expect(child.exec).not.toHaveBeenCalled();
-  });
+  it.each([
+    ['awaiting the user', { awaitingUser: async () => true }],
+    [
+      'with no usable options',
+      { pendingQuestion: async () => ({ id: 'toolu_1', questions: [] }) },
+    ],
+  ])(
+    'gives a question %s its first option rather than failing',
+    async (_kind, source) => {
+      child.responses.push({
+        value: {
+          status: 'hitl_checked',
+          action_count: 1,
+          duration_ms: 1,
+          answered: 'option',
+        },
+      });
+      let checks = 0;
+      const result = await linuxCoworkPlatform.handleHitl({
+        ...options(),
+        isComplete: async () => ++checks > 1,
+        ...source,
+      });
+      expect(result).toMatchObject({
+        status: 'hitl_checked',
+        action_count: 1,
+        telemetry: { questions_answered: 1 },
+      });
+      const args = child.exec.mock.calls[0]![1] as string[];
+      expect(args[args.indexOf('--mode') + 1]).toBe('answer');
+      expect(child.payloads[0]).toBe(JSON.stringify({ questions: [] }));
+    }
+  );
   it('answers a clarifying question with its first option, one page per pass, then waits for the task', async () => {
     const asked = {
       id: 'toolu_1',
@@ -757,53 +779,49 @@ describe('caller-owned Linux Cowork desktop', () => {
       JSON.stringify({ questions: asked.questions }),
     ]);
   });
-  it('fails a clarifying question that offers no usable options without acting', async () => {
-    const pending = linuxCoworkPlatform.handleHitl({
-      ...options(),
-      isComplete: async () => false,
-      pendingQuestion: async () => ({ id: 'toolu_1', questions: [] }),
-    });
-    await expect(pending).rejects.toBeInstanceOf(CoworkUserQuestionError);
-    await expect(pending).rejects.toThrow('offers no usable options');
-    expect(child.exec).not.toHaveBeenCalled();
-  });
-  it('fails a clarifying question at once when the driver refuses it without acting', async () => {
-    child.responses.push({
-      value: {
-        status: 'failed',
-        action_count: 0,
-        duration_ms: 1,
-        error: 'account_question_action_conflict',
+  it('looks again when the driver refuses a question without acting', async () => {
+    child.responses.push(
+      {
+        value: {
+          status: 'failed',
+          action_count: 0,
+          duration_ms: 1,
+          error: 'account_question_action_conflict',
+        },
       },
-    });
-    const pending = linuxCoworkPlatform.handleHitl({
+      {
+        value: {
+          status: 'hitl_checked',
+          action_count: 1,
+          duration_ms: 1,
+          answered: 'option',
+        },
+      }
+    );
+    let checks = 0;
+    const result = await linuxCoworkPlatform.handleHitl({
       ...options(),
-      isComplete: async () => false,
+      isComplete: async () => ++checks > 2,
       pendingQuestion: async () => ({
         id: 'toolu_1',
         questions: [{ labels: ['A', 'B'], multiSelect: false }],
       }),
     });
-    // Not a HITL failure that leaves the task waiting until the deadline.
-    await expect(pending).rejects.toBeInstanceOf(CoworkUserQuestionError);
-    await expect(pending).rejects.toThrow(
-      /could not be answered: .*account_question_action_conflict/
-    );
-    expect(child.exec).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      status: 'hitl_checked',
+      action_count: 1,
+      telemetry: { questions_answered: 1 },
+    });
+    expect(child.exec).toHaveBeenCalledTimes(2);
   });
-  it("fails a clarifying question whose form doesn't take its first option in time", async () => {
+  it('keeps looking for a question card until the case deadline, never failing it as unanswered', async () => {
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     try {
-      // The form never shows an unambiguous first option.
-      for (let pass = 0; pass < 3; pass++)
+      // The card never shows an option.
+      for (let pass = 0; pass < 30; pass++)
         child.responses.push({
-          value: {
-            status: 'hitl_checked',
-            action_count: 0,
-            duration_ms: 1,
-            question: 'not_found',
-          },
+          value: { status: 'hitl_checked', action_count: 0, duration_ms: 1 },
         });
       const pending = linuxCoworkPlatform.handleHitl({
         deadlineAt: now + 600_000,
@@ -817,10 +835,9 @@ describe('caller-owned Linux Cowork desktop', () => {
           };
         },
       });
-      await expect(pending).rejects.toBeInstanceOf(CoworkUserQuestionError);
-      await expect(pending).rejects.toThrow("didn't take its first option");
-      // Two passes found nothing and acted on nothing; the third saw the time.
-      expect(child.exec).toHaveBeenCalledTimes(2);
+      await expect(pending).rejects.not.toBeInstanceOf(CoworkUserQuestionError);
+      await expect(pending).rejects.toThrow('Linux HITL deadline exceeded.');
+      expect(child.exec.mock.calls.length).toBeGreaterThan(2);
     } finally {
       clock.mockRestore();
     }

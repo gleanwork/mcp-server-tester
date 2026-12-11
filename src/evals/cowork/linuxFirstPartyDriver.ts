@@ -107,6 +107,11 @@ const NOT_OPTION =
   /^(?:Skip|Next|Back|Previous|Continue|Submit|Send|Cancel|Dismiss|Create|Allow|Accept|Connect|Approve|Stop|Show|Copy|Edit|Retry|More options|Read aloud|Restart conversation|Add |Press and hold|Progress|Working folder|Context|Start task|Deny)(?:\b|,)/i;
 const ADVANCE = /^(?:Submit|Send|Next|Continue)(?: answers?)?$/i;
 const PAGE = /^(\d+) of (\d+)$/i;
+/** Claude's heading over an open question (AskUserQuestion) card. */
+const QUESTION_HEADING = /^Claude asked you a question$/i;
+/** A question card's own navigation, never one of its options. */
+const QUESTION_NAVIGATION =
+  /^(?:Skip|Back|Previous|Next|Submit|Send|Continue|Something else|Dismiss|Close)(?:\b|$)/i;
 
 class DriverFailure extends Error {}
 
@@ -367,27 +372,39 @@ class FirstPartyDriver {
 
   /**
    * Stops the task on screen, the failed case's own. Stop is hidden while
-   * the task waits on a question, so an open question is skipped first.
-   * Never types, submits, answers or opens another task. Ready once neither
-   * Stop nor Skip shows; the caller still proves the task's terminal result.
+   * the task waits on a question, so an open question is skipped first, or
+   * given its first option where its card has no Skip. Never types, submits
+   * a prompt or opens another task. Ready once neither Stop nor a question
+   * shows; the caller still proves the task's terminal result.
    */
   async stop(): Promise<LinuxDriverReceipt> {
     // A pending question holds the task: Stop's interrupt is not processed
-    // until it is answered or skipped. Skip each page first, then Stop once.
+    // until it is answered or skipped. Release each page first, then Stop once.
     let skips = 0;
     let lastSkip = 0;
     let stopped = false;
     return this.poll(25_000, 'task_not_stopped', async (nodes) => {
       const skip = controls(nodes, ['Skip']);
       if (skip.length > 1) throw new DriverFailure('skip_control_ambiguous');
-      if (skip.length === 1) {
+      const card = questionCard(nodes);
+      const release =
+        skip.length === 1
+          ? skip[0]!
+          : card
+            ? questionAction(card)?.node
+            : undefined;
+      if (release) {
         if (skips >= MAX_SKIPS || Date.now() - lastSkip < SKIP_SETTLE_MS)
           return null;
-        await this.action(() => this.ui.activate(skip[0]!));
+        await this.action(() =>
+          release.showing ? this.ui.activate(release) : this.ui.reveal(release)
+        );
         skips++;
         lastSkip = Date.now();
         return null;
       }
+      // Stop hides behind an open question: wait for a way to release it.
+      if (card) return null;
       const stops = controls(nodes, ['Stop response', 'Stop task']);
       if (stops.length > 1) throw new DriverFailure('stop_control_ambiguous');
       if (stops.length === 1) {
@@ -627,12 +644,38 @@ class FirstPartyDriver {
     return { ...this.receipt('hitl_checked'), denied: 'approval' };
   }
 
+  /**
+   * Gives the open question its first option, whatever that option says:
+   * one control per call. A card shows under Claude's question heading; its
+   * first option is the first option control there, in tree order. One off
+   * screen is scrolled into view first; a checked one (multi-select) is
+   * followed by the card's one Submit/Next. Acts on nothing when no card or
+   * option shows yet, and the caller looks again.
+   */
   async answer(
     questions: LinuxDriverPayload['questions']
   ): Promise<LinuxDriverReceipt> {
-    if (!validQuestions(questions))
-      throw new DriverFailure('invalid_questions');
     const nodes = await this.bounded(() => this.ui.snapshot());
+    const card = questionCard(nodes);
+    if (card) {
+      const next = questionAction(card);
+      if (!next) return this.receipt('hitl_checked');
+      if (next.kind === 'reveal') {
+        await this.action(() => this.ui.reveal(next.node));
+        return this.receipt('hitl_checked');
+      }
+      await this.action(() => this.ui.activate(next.node));
+      return { ...this.receipt('hitl_checked'), answered: next.kind };
+    }
+    // A build without the heading: the question's labels find its page.
+    if (!validQuestions(questions)) return this.receipt('hitl_checked');
+    return this.answerByLabels(nodes, questions);
+  }
+
+  async answerByLabels(
+    nodes: readonly LinuxUiNode[],
+    questions: NonNullable<LinuxDriverPayload['questions']>
+  ): Promise<LinuxDriverReceipt> {
     const byId = new Map(nodes.map((item) => [item.id, item]));
     const sidebars = nodes
       .filter(
@@ -746,6 +789,55 @@ class FirstPartyDriver {
     );
     return this.receipt('diagnosed');
   }
+}
+
+/**
+ * The open question card's nodes: those after the last question heading, up
+ * to the composer, in tree order. Undefined when no card shows.
+ */
+function questionCard(
+  nodes: readonly LinuxUiNode[]
+): readonly LinuxUiNode[] | undefined {
+  let start = -1;
+  nodes.forEach((node, index) => {
+    if (
+      node.visible &&
+      TEXT_ROLES.includes(node.role) &&
+      QUESTION_HEADING.test(normalized(node.name))
+    )
+      start = index;
+  });
+  if (start < 0) return undefined;
+  const rest = nodes.slice(start + 1);
+  const end = rest.findIndex(
+    (node) => node.role === 'entry' && label(node) === COMPOSER
+  );
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/**
+ * The control that moves an open question on: its first option (scrolled
+ * into view first when off screen), or the card's one Submit/Next once that
+ * option is checked. Undefined when the card shows no option yet.
+ */
+function questionAction(
+  card: readonly LinuxUiNode[]
+): { node: LinuxUiNode; kind: 'option' | 'advance' | 'reveal' } | undefined {
+  const first = card.find(
+    (node) =>
+      node.visible &&
+      node.enabled &&
+      OPTION_ROLES.includes(node.role) &&
+      normalized(node.name) !== '' &&
+      !QUESTION_NAVIGATION.test(normalized(node.name))
+  );
+  if (!first) return undefined;
+  if (!first.showing) return { node: first, kind: 'reveal' };
+  if (!first.selected) return { node: first, kind: 'option' };
+  const advance = controls(card, (name) => ADVANCE.test(name.trim()));
+  return advance.length === 1
+    ? { node: advance[0]!, kind: 'advance' }
+    : undefined;
 }
 
 function validQuestions(

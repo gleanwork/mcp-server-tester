@@ -265,6 +265,9 @@ export const SETTLE_PROGRAM = `(() => {
   const buttons = [...document.querySelectorAll('button')].filter((b) => b.offsetParent !== null && !b.disabled);
   const skip = buttons.filter((b) => name(b) === 'Skip');
   if (skip.length === 1) { skip[0].click(); return 'skip'; }
+  // claude.ai's question card has no Skip: its first option, lettered A, releases it.
+  const first = buttons.filter((b) => !b.getAttribute('aria-label') && (b.innerText || '').trim().split('\\n')[0].trim() === 'A' && (b.innerText || '').trim().includes('\\n'));
+  if (first.length === 1) { first[0].click(); return 'skip'; }
   const decline = buttons.filter((b) => /^Decline(\\s*Esc)?$/.test(name(b)));
   if (decline.length === 1) { decline[0].click(); return 'decline'; }
   const stop = buttons.filter((b) => /^Stop( response| task)?$/i.test(name(b)));
