@@ -3066,6 +3066,11 @@ async function evaluate(
    * run stopped. The final write replaces it. Never costs the run its error.
    */
   async function checkpoint(phase: 'partial' | 'failed'): Promise<void> {
+    // A resume's run already says it is partial, and holds every trial
+    // collected before. Saved before the stored trials are read back, the
+    // run would list none of them until the resume's final write, and a
+    // resume stopped before then would leave it so.
+    if (replay?.resume) return;
     try {
       const summary = buildSummary(undefined);
       const stored = storedSummaryOf(summary);
