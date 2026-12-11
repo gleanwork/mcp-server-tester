@@ -38,6 +38,13 @@ import type { LinuxUiNode } from './linuxUi.js';
 
 const GATEWAY_NOTICE = 'custom inference gateway';
 const PROMPT = 'write your prompt';
+/**
+ * How long Cowork's prompt must stay up, with no gateway notice, before it
+ * counts. A signed-out launch shows the new-task screen for under a second
+ * before it switches to the gateway notice, so a prompt seen once can still be
+ * replaced by the notice; returning then leaves Claude signed out.
+ */
+const PROMPT_SETTLE_MS = 3000;
 /** What Cowork logs once a VM startup has completed: the SDK installed and the keepalive started. */
 const STARTUP_COMPLETE = ['[Keepalive] Starting', 'sdk_install completed'];
 /**
@@ -120,6 +127,8 @@ export async function desktopReady(
   async function waitForPrompt(seconds: number): Promise<boolean> {
     const deadline = now() + seconds * 1000;
     let clicked = false;
+    /** When the prompt began showing without the notice, if it still is. */
+    let promptSince: number | undefined;
     while (now() < deadline) {
       const nodes = await desktop.nodes().catch(() => undefined);
       if (nodes) {
@@ -128,18 +137,21 @@ export async function desktopReady(
         const notice = nodes.some((node) =>
           text(node).toLowerCase().includes(GATEWAY_NOTICE)
         );
-        if (
+        const prompt =
           !notice &&
           nodes.some(
             (node) =>
               node.role === 'entry' && text(node).toLowerCase().includes(PROMPT)
-          )
-        )
-          return true;
+          );
+        if (!prompt) promptSince = undefined;
+        else {
+          promptSince ??= now();
+          if (now() - promptSince >= PROMPT_SETTLE_MS) return true;
+        }
         const target = button(nodes, 'Continue');
         if (notice && !clicked && target)
           clicked = await desktop.press(target).catch(() => false);
-      }
+      } else promptSince = undefined;
       await tick(1000);
     }
     return false;
