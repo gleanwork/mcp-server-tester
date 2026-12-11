@@ -24,6 +24,7 @@ import type { ShardBundle } from '../runners/protocol.js';
 import { coworkDesktopLease } from './desktopLease.js';
 import {
   createCoworkAccountControl,
+  createCoworkAccountPool,
   type CoworkAccountControl,
 } from './cloudControl.js';
 import {
@@ -3046,6 +3047,177 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
         /outcome is unknown/
       );
       await expect(controller()).rejects.toThrow(/locked/);
+    });
+
+    describe('shards of a round sharing one account (ADR 0019)', () => {
+      const PROMPTS = ['Find the Acme launch plan', 'Find the Acme budget'];
+      function shardBundle(index: number, model?: string): ShardBundle {
+        const input = bundle();
+        input.shard = { index, count: 2 };
+        const request = input.batches[0]!.requests[0]!;
+        request.caseId = `case-${index}`;
+        request.input = { ...request.input, prompt: PROMPTS[index]! };
+        if (model) request.config = { ...request.config, model };
+        return input;
+      }
+      async function openPool() {
+        const pool = await drive(
+          createCoworkAccountPool({
+            sourceIdentity: {
+              accountId: 'account-acme',
+              organizationId: 'org-acme',
+            },
+            authorization,
+            env,
+          })
+        );
+        open.push(() => pool.close().catch(() => {}));
+        let id = 0;
+        const shard = (input: ShardBundle) => {
+          const control = pool.attach(input);
+          open.push(() => control.disconnect());
+          return {
+            control,
+            call: (command: CoworkCloudControlCommand) =>
+              drive(
+                control.dispatch({
+                  protocol: COWORK_CLOUD_CONTROL_PROTOCOL,
+                  id: ++id,
+                  ...command,
+                })
+              ),
+          };
+        };
+        return { pool, shard };
+      }
+      function addSession(id: string, prompt: string): CloudSession {
+        const events = promptEvents({ tools: [SEARCH] });
+        events[0]!.payload.message = { role: 'user', content: prompt };
+        const session = {
+          id,
+          created_at: now(-60_000),
+          last_event_at: now(),
+          events,
+        };
+        account.sessions.unshift(session);
+        return session;
+      }
+
+      it('configures the account once, runs both tasks at once, and restores after the last shard', async () => {
+        const { pool, shard } = await openPool();
+        const a = shard(shardBundle(0));
+        const b = shard(shardBundle(1));
+        expect((await a.call({ method: 'prepare' })).ok).toBe(true);
+        const configured = account.patches().length;
+        expect(configured).toBeGreaterThan(0);
+        expect((await b.call({ method: 'prepare' })).ok).toBe(true);
+        // The second shard joins the first's configuration.
+        expect(account.patches()).toHaveLength(configured);
+
+        expect(
+          (await a.call({ method: 'beginTask', prompt: PROMPTS[0]! })).ok
+        ).toBe(true);
+        expect(
+          (await b.call({ method: 'beginTask', prompt: PROMPTS[1]! })).ok
+        ).toBe(true);
+        addSession('cse_a', PROMPTS[0]!);
+        addSession('cse_b', PROMPTS[1]!);
+        expect(
+          (await a.call({ method: 'bindTask', sessionId: 'cse_a' })).ok
+        ).toBe(true);
+        // Another shard's session, even by mistake, is never this one's.
+        expect(
+          (await b.call({ method: 'bindTask', sessionId: 'cse_a' })).ok
+        ).toBe(false);
+        expect(
+          (await b.call({ method: 'bindTask', sessionId: 'cse_b' })).ok
+        ).toBe(true);
+        const both = await saved();
+        expect(both).not.toHaveProperty('pendingTask');
+        expect(
+          Object.values(both.tasks as Record<string, { sessionId: string }>)
+            .map((task) => task.sessionId)
+            .sort()
+        ).toEqual(['cse_a', 'cse_b']);
+        const listed = await b.call({ method: 'listSessions' });
+        expect(
+          (listed as { result: Array<{ id: string }> }).result.map(
+            (session) => session.id
+          )
+        ).toEqual(['cse_b']);
+        expect(
+          (await b.call({ method: 'events', sessionId: 'cse_a' })).ok
+        ).toBe(false);
+
+        expect((await a.call({ method: 'verify' })).ok).toBe(true);
+        expect((await a.call({ method: 'restore' })).ok).toBe(true);
+        // The other shard still holds the account.
+        expect(account.permissions).not.toEqual(account.original);
+        expect((await b.call({ method: 'restore' })).ok).toBe(true);
+        expect(account.permissions).toEqual(account.original);
+        await expect(stat(journal())).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        await drive(a.control.close());
+        await drive(b.control.close());
+        await expect(stat(leasePath())).resolves.toBeDefined();
+        await drive(pool.close());
+        await expect(stat(leasePath())).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      });
+
+      it('refuses a shard with other settings while another holds the account', async () => {
+        const { pool, shard } = await openPool();
+        const a = shard(shardBundle(0));
+        const b = shard(shardBundle(1, 'claude-other'));
+        expect((await a.call({ method: 'prepare' })).ok).toBe(true);
+        const configured = account.patches().length;
+        expect((await b.call({ method: 'prepare' })).ok).toBe(false);
+        expect(account.patches()).toHaveLength(configured);
+        expect((await a.call({ method: 'restore' })).ok).toBe(true);
+        // Once no shard holds it, the other settings may be applied.
+        expect((await b.call({ method: 'prepare' })).ok).toBe(true);
+        expect((await b.call({ method: 'restore' })).ok).toBe(true);
+        expect(account.permissions).toEqual(account.original);
+        await drive(a.control.close());
+        await drive(b.control.close());
+        await drive(pool.close());
+      });
+
+      it("keeps the account, journal and lease when a holding shard's relay is lost", async () => {
+        const { pool, shard } = await openPool();
+        const a = shard(shardBundle(0));
+        const b = shard(shardBundle(1));
+        await a.call({ method: 'prepare' });
+        await b.call({ method: 'prepare' });
+        await a.call({ method: 'beginTask', prompt: PROMPTS[0]! });
+        await drive(a.control.disconnect());
+        expect((await b.call({ method: 'restore' })).ok).toBe(true);
+        expect(account.permissions).not.toEqual(account.original);
+        await drive(b.control.close());
+        await expect(drive(pool.close())).rejects.toThrow(/retained/);
+        await expect(stat(journal())).resolves.toBeDefined();
+        await expect(stat(leasePath())).resolves.toBeDefined();
+      });
+
+      it("refuses a shard of many whose batches don't share one set of settings", async () => {
+        const { shard } = await openPool();
+        const input = shardBundle(0);
+        input.batches.push({
+          variant: { name: 'other' },
+          requests: [
+            {
+              ...input.batches[0]!.requests[0]!,
+              config: {
+                ...input.batches[0]!.requests[0]!.config,
+                model: 'claude-other',
+              },
+            },
+          ],
+        });
+        expect(() => shard(input)).toThrow(/split=variant/);
+      });
     });
 
     it('serializes concurrent begin/restore, settling the begun task before restoring', async () => {

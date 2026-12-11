@@ -923,6 +923,153 @@ describe('durable cloud task ownership', () => {
   });
 });
 
+describe('tasks begun at once on one configuration (ADR 0019)', () => {
+  const named = async (path: string) =>
+    JSON.parse(await readFile(path, 'utf8')) as {
+      pendingTask?: unknown;
+      tasks?: Record<string, { sessionId?: string; startedAt: string }>;
+      settledSessions?: string[];
+    };
+
+  it('keeps each task by its ID, proves only the one confirmed, and restores after the last', async () => {
+    await withJournal(async (path) => {
+      const { state, io } = permissionFixture();
+      const session = await configureCloudConnectors(
+        io,
+        transactionConfig,
+        path
+      );
+      await session.beginTask('prompt a', 'shard-1.1');
+      await session.beginTask('prompt b', 'shard-2.1');
+      await expect(session.beginTask('again', 'shard-1.1')).rejects.toThrow(
+        /pending task/i
+      );
+      // The one-task form can't start beside named tasks.
+      await expect(session.beginTask('alone')).rejects.toThrow(/pending task/i);
+      await session.bindTask('cse_a', 'shard-1.1');
+      await expect(session.bindTask('cse_a', 'shard-2.1')).rejects.toThrow(
+        "The session is another task's"
+      );
+      await session.bindTask('cse_b', 'shard-2.1');
+      expect((await named(path)).pendingTask).toBeUndefined();
+
+      await session.confirmTaskComplete('shard-1.1');
+      expect(io.assertTaskComplete).toHaveBeenCalledTimes(1);
+      expect(io.assertTaskComplete).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 'cse_a' })
+      );
+      expect(await named(path)).toMatchObject({
+        tasks: { 'shard-2.1': { sessionId: 'cse_b' } },
+        settledSessions: ['cse_a'],
+      });
+      // A finished task's session can't own another task.
+      await session.beginTask('prompt c', 'shard-1.2');
+      await expect(session.bindTask('cse_a', 'shard-1.2')).rejects.toThrow(
+        "The session is another task's"
+      );
+      await session.bindTask('cse_c', 'shard-1.2');
+      // Confirming an ID with no pending task changes nothing.
+      await session.confirmTaskComplete('shard-9.9');
+      expect(io.assertTaskComplete).toHaveBeenCalledTimes(1);
+
+      await session.restore();
+      expect(io.assertTaskComplete).toHaveBeenCalledTimes(3);
+      expect(state.permissions).toEqual({});
+      await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it("binds an unbound task to the one new session with its prompt, counting the others' sessions as theirs", async () => {
+    await withJournal(async (path) => {
+      const { io } = permissionFixture();
+      const session = await configureCloudConnectors(
+        io,
+        transactionConfig,
+        path
+      );
+      await session.beginTask('prompt a', 'a');
+      await session.beginTask('prompt b', 'b');
+      await session.bindTask('cse_b', 'b');
+      await session.beginTask('prompt c', 'c');
+      await session.bindTask('cse_c', 'c');
+      await session.confirmTaskComplete('c');
+      await session.beginTask('prompt d', 'd');
+      io.findTaskSessions = vi.fn(async () => [
+        { sessionId: 'cse_b', initialMessage: 'prompt b' },
+        { sessionId: 'cse_c', initialMessage: 'prompt c' },
+        { sessionId: 'cse_d', initialMessage: 'prompt d' },
+        { sessionId: 'cse_a', initialMessage: 'prompt a' },
+      ]);
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        run: () => void
+      ) => {
+        run();
+        return 0;
+      }) as unknown as typeof setTimeout);
+      try {
+        await session.confirmTaskComplete('a');
+      } finally {
+        timer.mockRestore();
+      }
+      expect(io.assertTaskComplete).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sessionId: 'cse_a',
+          startedAt: expect.any(String),
+        })
+      );
+      const journal = await named(path);
+      expect(Object.keys(journal.tasks ?? {})).toEqual(['b', 'd']);
+      expect(journal.settledSessions).toEqual(['cse_c', 'cse_a']);
+    });
+  });
+
+  it("keeps an unbound task's journal when a new session is no task's", async () => {
+    await withJournal(async (path) => {
+      const { io } = permissionFixture();
+      const session = await configureCloudConnectors(
+        io,
+        transactionConfig,
+        path
+      );
+      await session.beginTask('prompt a', 'a');
+      await session.beginTask('prompt b', 'b');
+      await session.bindTask('cse_b', 'b');
+      io.findTaskSessions = vi.fn(async () => [
+        { sessionId: 'cse_b', initialMessage: 'prompt b' },
+        { sessionId: 'cse_x', initialMessage: 'a prompt nobody sent' },
+      ]);
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        run: () => void
+      ) => {
+        run();
+        return 0;
+      }) as unknown as typeof setTimeout);
+      try {
+        await expect(session.confirmTaskComplete('a')).rejects.toThrow(
+          /unbound and 1 session\(s\) started since it began \(cse_x\)/
+        );
+      } finally {
+        timer.mockRestore();
+      }
+      expect(Object.keys((await named(path)).tasks ?? {})).toEqual(['a', 'b']);
+    });
+  });
+
+  it('refuses a task ID that is not a plain name', async () => {
+    await withJournal(async (path) => {
+      const { io } = permissionFixture();
+      const session = await configureCloudConnectors(
+        io,
+        transactionConfig,
+        path
+      );
+      await expect(session.beginTask('p', '../x')).rejects.toThrow(
+        'Invalid task ID.'
+      );
+    });
+  });
+});
+
 describe('cloud connector configuration', () => {
   it.each([false, true])(
     'blocks every saved key of an excluded connected server whose inventory fails (saved keys: %s)',

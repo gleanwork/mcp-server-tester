@@ -227,6 +227,7 @@
           "maximum": 9007199254740991
         },
         "keep": { "type": "string", "enum": ["failed", "always"] },
+        "split": { "type": "string", "enum": ["variant"] },
         "options": {
           "type": "object",
           "properties": {},
@@ -241,6 +242,11 @@
             "type": "object",
             "properties": {
               "shard": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "round": {
                 "type": "integer",
                 "exclusiveMinimum": 0,
                 "maximum": 9007199254740991

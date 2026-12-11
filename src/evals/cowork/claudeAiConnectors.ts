@@ -269,7 +269,28 @@ const UNBOUND_TASK_GRACE_MS = 60_000;
 
 const PermissionPatchSchema = z.record(z.string(), z.boolean().nullable());
 const CloudSessionIdSchema = z.string().regex(/^cse_[0-9A-Za-z_]+$/);
-/** v2 retains immutable restoration facts alongside unresolved writes/tasks. */
+const PendingTaskSchema = z
+  .object({
+    startedAt: z.string().datetime(),
+    sessionId: CloudSessionIdSchema.optional(),
+    /** Identifies the task's session if its binding is lost. */
+    promptSha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+  })
+  .strict();
+type PendingTask = z.infer<typeof PendingTaskSchema>;
+/** A named task's ID: who began it, such as one shard of a round. */
+const TaskIdSchema = z.string().regex(/^[0-9A-Za-z_.:-]{1,100}$/);
+/**
+ * v2 retains immutable restoration facts alongside unresolved writes/tasks.
+ * One task at a time is `pendingTask`. Tasks begun at once on one
+ * configuration, each under its own ID, are `tasks` (ADR 0019), and the
+ * sessions of those proved complete are `settledSessions`, so recovering
+ * one never mistakes another's session for an unknown one. A journal with
+ * neither is the one-task journal earlier builds write and read.
+ */
 const JournalSchema = z
   .object({
     version: z.literal(2),
@@ -285,21 +306,57 @@ const JournalSchema = z
       })
       .strict()
       .optional(),
-    pendingTask: z
-      .object({
-        startedAt: z.string().datetime(),
-        sessionId: CloudSessionIdSchema.optional(),
-        /** Identifies the task's session if its binding is lost. */
-        promptSha256: z
-          .string()
-          .regex(/^[0-9a-f]{64}$/)
-          .optional(),
-      })
-      .strict()
-      .optional(),
+    pendingTask: PendingTaskSchema.optional(),
+    tasks: z.record(TaskIdSchema, PendingTaskSchema).optional(),
+    settledSessions: z.array(CloudSessionIdSchema).optional(),
   })
   .strict();
 type Journal = z.infer<typeof JournalSchema>;
+
+/** The ID of the one task `pendingTask` holds. */
+const ONLY_TASK = '';
+
+/** Every pending task, by ID: `pendingTask` under `ONLY_TASK`. */
+function pendingTasks(journal: Journal): Array<[string, PendingTask]> {
+  return [
+    ...(journal.pendingTask
+      ? [[ONLY_TASK, journal.pendingTask] as [string, PendingTask]]
+      : []),
+    ...Object.entries(journal.tasks ?? {}),
+  ];
+}
+
+function pendingTaskOf(journal: Journal, id: string): PendingTask | undefined {
+  return id === ONLY_TASK ? journal.pendingTask : journal.tasks?.[id];
+}
+
+/** `journal` with task `id` set to `task`, or removed. */
+function withPendingTask(
+  journal: Journal,
+  id: string,
+  task: PendingTask | undefined
+): Journal {
+  const next = { ...journal };
+  if (id === ONLY_TASK) {
+    if (task) next.pendingTask = task;
+    else delete next.pendingTask;
+    return next;
+  }
+  const tasks = { ...journal.tasks };
+  if (task) tasks[id] = task;
+  else {
+    delete tasks[id];
+    // A named task's session stays known to the ones still running.
+    const sessionId = journal.tasks?.[id]?.sessionId;
+    if (sessionId)
+      next.settledSessions = [
+        ...new Set([...(journal.settledSessions ?? []), sessionId]),
+      ];
+  }
+  if (Object.keys(tasks).length) next.tasks = tasks;
+  else delete next.tasks;
+  return next;
+}
 
 async function syncJournalDirectory(path: string): Promise<void> {
   const directory = await open(dirname(path), 'r');
@@ -426,14 +483,17 @@ function sha256(text: string): string {
  * receipt. claude.ai says which. No session started since, once a submit would
  * have shown, means nothing was sent: release it. One whose prompt is the
  * task's is the task: bind it, so completion is proved as for any task.
- * Anything else can't be told apart, and the journal stays.
+ * Anything else can't be told apart, and the journal stays. Beside tasks
+ * begun at once, a session that is another task's (bound, settled, or with
+ * an unbound one's prompt) is accounted for, not unknown.
  */
 async function resolveUnboundTask(
   io: CloudConnectorIO,
   path: string,
-  journal: Journal
+  journal: Journal,
+  id: string
 ): Promise<Journal> {
-  const task = journal.pendingTask!;
+  const task = pendingTaskOf(journal, id)!;
   if (!io.findTaskSessions)
     throw new Error(
       `The pending cloud task is unbound and this source can't list its sessions; completion cannot be proved. Journal retained at ${path}.`
@@ -441,61 +501,105 @@ async function resolveUnboundTask(
   const startedAt = Date.parse(task.startedAt);
   const wait = startedAt + UNBOUND_TASK_GRACE_MS - Date.now();
   if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-  const sessions = await io.findTaskSessions(startedAt);
-  const [only] = sessions;
-  const isTask =
-    sessions.length === 1 &&
-    task.promptSha256 !== undefined &&
-    sha256(only!.initialMessage) === task.promptSha256;
-  if (sessions.length > 0 && !isTask)
+  const others = pendingTasks(journal).filter(([other]) => other !== id);
+  const accounted = new Set([
+    ...(journal.settledSessions ?? []),
+    ...others.flatMap(([, other]) =>
+      other.sessionId ? [other.sessionId] : []
+    ),
+  ]);
+  const otherPrompts = new Set(
+    others.flatMap(([, other]) =>
+      !other.sessionId && other.promptSha256 ? [other.promptSha256] : []
+    )
+  );
+  const sessions = (await io.findTaskSessions(startedAt)).filter(
+    (session) => !accounted.has(session.sessionId)
+  );
+  const mine = sessions.filter(
+    (session) =>
+      task.promptSha256 !== undefined &&
+      sha256(session.initialMessage) === task.promptSha256
+  );
+  const unknown = sessions.filter(
+    (session) =>
+      !mine.includes(session) &&
+      !otherPrompts.has(sha256(session.initialMessage))
+  );
+  if (mine.length > 1 || unknown.length > 0)
     throw new Error(
       `The pending cloud task is unbound and ${sessions.length} session(s) started since it began (${sessions.map((s) => s.sessionId).join(', ')}); cannot tell whether one is the task. Journal retained at ${path}.`
     );
   sameIdentity(await io.read(), journal);
-  const resolved = { ...journal };
-  if (isTask) resolved.pendingTask = { ...task, sessionId: only!.sessionId };
-  else delete resolved.pendingTask;
+  const [only] = mine;
+  const resolved = withPendingTask(
+    journal,
+    id,
+    only ? { ...task, sessionId: only.sessionId } : undefined
+  );
   await writeJournal(path, resolved);
   return resolved;
 }
 
+/**
+ * Proves pending tasks complete and clears them: task `id`, or every one
+ * when `id` is undefined.
+ */
 async function completePendingTask(
   io: CloudConnectorIO,
   path: string,
   journal: Journal,
   /** End a task left running before proving completion (recovery only). */
-  settle = false
+  settle = false,
+  id?: string
 ): Promise<Journal> {
   assertNoPendingWrite(journal, path);
-  if (!journal.pendingTask) return journal;
+  const ids =
+    id === undefined
+      ? pendingTasks(journal).map(([each]) => each)
+      : pendingTaskOf(journal, id)
+        ? [id]
+        : [];
+  for (const each of ids)
+    journal = await completeOneTask(io, path, journal, settle, each);
+  return journal;
+}
+
+async function completeOneTask(
+  io: CloudConnectorIO,
+  path: string,
+  journal: Journal,
+  settle: boolean,
+  id: string
+): Promise<Journal> {
   sameIdentity(await io.read(), journal);
-  if (!journal.pendingTask.sessionId) {
-    journal = await resolveUnboundTask(io, path, journal);
-    if (!journal.pendingTask) return journal;
+  if (!pendingTaskOf(journal, id)!.sessionId) {
+    journal = await resolveUnboundTask(io, path, journal, id);
+    if (!pendingTaskOf(journal, id)) return journal;
   }
+  const task = pendingTaskOf(journal, id)!;
   if (!io.assertTaskComplete)
     throw new Error(
       `Cloud task completion proof is unavailable. Journal retained at ${path}; manual resolution is required to establish completion before restoring permissions.`
     );
   try {
-    await io.assertTaskComplete({ ...journal.pendingTask });
+    await io.assertTaskComplete({ ...task });
   } catch (error) {
     // A task left running (often held by a question) is ended, then its
     // completion is proved again; restoration never relies on settling alone.
     if (!settle || !io.settleTask) throw error;
     try {
-      await io.settleTask({ ...journal.pendingTask });
+      await io.settleTask({ ...task });
     } catch (settleError) {
       throw new Error(
         `${describeError(error)} Ending the task from claude.ai failed: ${describeError(settleError)}`,
         { cause: error }
       );
     }
-    await io.assertTaskComplete({ ...journal.pendingTask });
+    await io.assertTaskComplete({ ...task });
   }
   sameIdentity(await io.read(), journal);
-  const completed = { ...journal };
-  delete completed.pendingTask;
+  const completed = withPendingTask(journal, id, undefined);
   await writeJournal(path, completed);
   return completed;
 }
@@ -658,54 +762,80 @@ export async function configureCloudConnectors(
         await recoverCloudConnectorSettings(io, journalPath);
       });
     },
-    /** Durably record possible submission BEFORE invoking the UI. */
-    async beginTask(prompt?: string): Promise<void> {
+    /**
+     * Durably record possible submission BEFORE invoking the UI. Without
+     * `id`, the one task at a time. With one, a task beside the others begun
+     * with an ID (ADR 0019): one per shard of a round.
+     */
+    async beginTask(prompt?: string, id: string = ONLY_TASK): Promise<void> {
       await exclusive(async () => {
+        if (id !== ONLY_TASK && !TaskIdSchema.safeParse(id).success)
+          throw new Error('Invalid task ID.');
         const current = await requireJournal(journalPath);
-        if (current.pendingTask)
+        if (
+          pendingTaskOf(current, id) ||
+          (id === ONLY_TASK
+            ? pendingTasks(current).length > 0
+            : current.pendingTask)
+        )
           throw new Error(
             `A pending task already owns connector permissions; journal retained at ${journalPath}. Confirm its completion before submitting another task.`
           );
         sameIdentity(await io.read(), current);
-        await writeJournal(journalPath, {
-          ...current,
-          pendingTask: {
+        await writeJournal(
+          journalPath,
+          withPendingTask(current, id, {
             startedAt: new Date().toISOString(),
             ...(prompt === undefined ? {} : { promptSha256: sha256(prompt) }),
-          },
-        });
+          })
+        );
       });
     },
     /** Bind exactly once; an unbound or substituted session cannot prove completion. */
-    async bindTask(sessionId: string): Promise<void> {
+    async bindTask(sessionId: string, id: string = ONLY_TASK): Promise<void> {
       await exclusive(async () => {
         if (!CloudSessionIdSchema.safeParse(sessionId).success)
           throw new Error(
             'Invalid cloud session identity; expected an exact cse_ session ID.'
           );
         const current = await requireJournal(journalPath);
-        if (!current.pendingTask)
+        const task = pendingTaskOf(current, id);
+        if (!task)
           throw new Error(
             'There is no pending task to bind; begin the task before submission.'
           );
-        if (current.pendingTask.sessionId !== undefined)
+        if (task.sessionId !== undefined)
           throw new Error(
             'The pending task is already bound; refusing to rebind its session identity.'
           );
+        if (
+          current.settledSessions?.includes(sessionId) ||
+          pendingTasks(current).some(
+            ([, other]) => other.sessionId === sessionId
+          )
+        )
+          throw new Error(
+            "The session is another task's; refusing to bind it to this one."
+          );
         sameIdentity(await io.read(), current);
-        await writeJournal(journalPath, {
-          ...current,
-          pendingTask: { ...current.pendingTask, sessionId },
-        });
+        await writeJournal(
+          journalPath,
+          withPendingTask(current, id, { ...task, sessionId })
+        );
       });
     },
-    /** Clear ownership only after the adapter proves the exact task completed. */
-    async confirmTaskComplete(): Promise<void> {
+    /**
+     * Clear ownership only after the adapter proves the exact task completed:
+     * task `id`, or without one every pending task.
+     */
+    async confirmTaskComplete(id?: string): Promise<void> {
       await exclusive(async () => {
         await completePendingTask(
           io,
           journalPath,
-          await requireJournal(journalPath)
+          await requireJournal(journalPath),
+          false,
+          id
         );
       });
     },
@@ -713,13 +843,14 @@ export async function configureCloudConnectors(
      * After a case is over: end its task if it is still running, from the
      * provider (claude.ai) rather than the desktop, then prove completion.
      */
-    async settleTask(): Promise<void> {
+    async settleTask(id?: string): Promise<void> {
       await exclusive(async () => {
         await completePendingTask(
           io,
           journalPath,
           await requireJournal(journalPath),
-          true
+          true,
+          id
         );
       });
     },

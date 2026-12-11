@@ -81,6 +81,12 @@ export interface DockerRuntimeContext {
   /** Zero-based shard index. */
   readonly shardIndex: number;
   readonly shardCount: number;
+  /**
+   * The container's name, as `docker inspect` takes it: it carries the round
+   * of a run split by variant (ADR 0019) and a retry's suffix, so don't
+   * derive it from the shard.
+   */
+  readonly containerName: string;
   /** The eval's client, not its options or credentials. */
   readonly client?: string;
   readonly desktop: DockerClient;
@@ -426,8 +432,16 @@ export function gradeContainerPrepareArgs(
 }
 
 /** A container name for a shard: Docker allows `[a-zA-Z0-9][a-zA-Z0-9_.-]`. */
-export function containerName(runId: string, index: number): string {
-  return `mst-${runId}-${index + 1}`.replace(/[^a-zA-Z0-9_.-]/g, '-');
+export function containerName(
+  runId: string,
+  index: number,
+  /** With `split=variant`, the shard's round (ADR 0019). */
+  round?: number
+): string {
+  return `mst-${runId}${round ? `-r${round}` : ''}-${index + 1}`.replace(
+    /[^a-zA-Z0-9_.-]/g,
+    '-'
+  );
 }
 
 /**
@@ -1012,7 +1026,7 @@ function openDocker(
       return headlessMachine(
         // No VM, so no host-wide vsock port: these shards share contexts.
         contexts[shard.index % contexts.length],
-        containerName(shard.runId, shard.index),
+        containerName(shard.runId, shard.index, shard.round?.index),
         image,
         shard.runId,
         {},
@@ -1020,8 +1034,12 @@ function openDocker(
         signal,
         client
       );
-    const baseName = containerName(shard.runId, shard.index);
-    const shardKey = `${shard.runId}:${shard.index}`;
+    const baseName = containerName(
+      shard.runId,
+      shard.index,
+      shard.round?.index
+    );
+    const shardKey = `${shard.runId}:${shard.round?.index ?? 0}:${shard.index}`;
     const retry = (shard.attempt ?? 1) > 1;
     if (retry && unreleased.has(shardKey))
       throw new Error(
@@ -1057,6 +1075,7 @@ function openDocker(
       runId: shard.runId,
       shardIndex: shard.index,
       shardCount: shard.count,
+      containerName: name,
       ...(context.client ? { client: context.client } : {}),
       desktop: client,
     });

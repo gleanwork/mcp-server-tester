@@ -5,6 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import {
   collectInRunner,
+  collectRounds,
   placeArtifacts,
   requestGroups,
   shardOf,
@@ -684,5 +685,199 @@ describe('collectInRunner', () => {
       );
       expect(calls).toBe(1);
     });
+  });
+});
+
+describe('split=variant (ADR 0019)', () => {
+  const request = (caseId: string, config = { type: 'api' }) => ({
+    caseId,
+    trial: 0,
+    config,
+    input: { prompt: caseId, servers: [] },
+  });
+  const group = (
+    variant: string,
+    caseIds: string[],
+    config?: { type: string; model?: string }
+  ) => ({
+    variant: { name: variant },
+    requests: caseIds.map((caseId) => request(caseId, config)),
+  });
+
+  it('puts every group in one round split by case, and a round per variant and settings split by variant', () => {
+    const groups = [
+      group('v1', ['a', 'b']),
+      group('v2', ['a', 'b']),
+      // v1's second dataset, with v1's settings: the same round.
+      group('v1', ['c']),
+      group('v1', ['d'], { type: 'api', model: 'other' }),
+      group('v3', []),
+    ];
+    expect(collectRounds(groups, 'case')).toEqual([groups.slice(0, 4)]);
+    expect(
+      collectRounds(groups, 'variant').map((round) =>
+        round.map((g) => `${g.variant.name}:${g.requests.length}`)
+      )
+    ).toEqual([['v1:2', 'v1:1'], ['v2:2'], ['v1:1']]);
+    expect(collectRounds([], 'variant')).toEqual([]);
+  });
+
+  it("runs a round's shards in parallel, and the next round only after every one of them ended", async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-rounds-'));
+    dirs.push(workDir);
+    const caseIds = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const shards = 3;
+    let running = 0;
+    let most = 0;
+    const order: string[] = [];
+    let split: string | undefined;
+    const runner = fakeRunner(async (shard, events) => {
+      running++;
+      most = Math.max(most, running);
+      const bundle = await readShardBundle(shard.bundleDir);
+      const variants = [
+        ...new Set(bundle.batches.map((batch) => batch.variant.name)),
+      ];
+      order.push(
+        `start ${shard.round?.index}:${shard.index} ${variants.join(',')}`
+      );
+      // Every shard of a round is running before any of them ends.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      for (const [b, batch] of bundle.batches.entries())
+        for (const [r, req] of batch.requests.entries()) {
+          const key = {
+            variant: batch.variant.name,
+            caseId: req.caseId,
+            trial: req.trial,
+          };
+          const relative = `${b}/${r}.json`;
+          await fs.mkdir(path.join(shard.resultsDir, String(b)), {
+            recursive: true,
+          });
+          await fs.writeFile(
+            path.join(shard.resultsDir, relative),
+            JSON.stringify({
+              format: SHARD_PROTOCOL,
+              kind: 'client-result',
+              key,
+              result: { finalText: `${key.variant} ${key.caseId}`, events: [] },
+            })
+          );
+          events.progress({
+            type: 'trial',
+            key,
+            status: 'collected',
+            path: relative,
+          });
+        }
+      order.push(`end ${shard.round?.index}:${shard.index}`);
+      running--;
+      return ok;
+    }, shards);
+    runner.split = 'variant';
+    const open = runner.definition.open;
+    runner.definition.open = async (options, context) => {
+      split = context.split;
+      return open(options, context);
+    };
+    const lines: string[] = [];
+    const gathered = await collectInRunner({
+      runner,
+      runId: 'run-1',
+      evalConfig: { name: 'rounds' } as EvalConfig,
+      plugins: [],
+      groups: [group('v1', caseIds), group('v2', caseIds)],
+      secrets: {},
+      workDir,
+      signal: new AbortController().signal,
+      log: (line) => lines.push(line),
+    });
+
+    expect(split).toBe('variant');
+    const used = new Set(caseIds.map((id) => shardOf(id, shards))).size;
+    expect(most).toBe(used);
+    // Every round-1 shard ended before any round-2 shard started.
+    const lastEnd1 = order.reduce(
+      (last, line, at) => (line.startsWith('end 1:') ? at : last),
+      -1
+    );
+    const firstStart2 = order.findIndex((line) => line.startsWith('start 2:'));
+    expect(lastEnd1).toBeLessThan(firstStart2);
+    expect(order.filter((line) => line.startsWith('start 1:'))).toEqual(
+      expect.arrayContaining([expect.stringMatching(/ v1$/)])
+    );
+    expect(
+      order
+        .filter((line) => line.startsWith('start'))
+        .every((line) =>
+          line.startsWith('start 1:')
+            ? line.endsWith(' v1')
+            : line.endsWith(' v2')
+        )
+    ).toBe(true);
+    // One run's results: both variants of every case.
+    expect(gathered.missing).toEqual([]);
+    expect(
+      gathered.result({ variant: 'v2', caseId: 'f', trial: 0 })
+    ).toMatchObject({ finalText: 'v2 f' });
+    expect(
+      gathered.shards.map(({ round, shard }) => `${round}:${shard}`)
+    ).toEqual([
+      ...[...new Set(caseIds.map((id) => shardOf(id, shards)))]
+        .sort()
+        .map((index) => `1:${index + 1}`),
+      ...[...new Set(caseIds.map((id) => shardOf(id, shards)))]
+        .sort()
+        .map((index) => `2:${index + 1}`),
+    ]);
+    expect(lines).toContain('round 1/2: v1, 6 trial(s) on 3 shard(s)');
+    expect(lines.some((line) => line.startsWith('round 2/2 shard '))).toBe(
+      true
+    );
+  });
+
+  it('starts no round after the run is stopped, and says so for its trials', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-rounds-'));
+    dirs.push(workDir);
+    const controller = new AbortController();
+    const rounds: number[] = [];
+    const runner = fakeRunner(async (shard) => {
+      rounds.push(shard.round!.index);
+      controller.abort();
+      return { ...ok, collected: 0, cancelled: true };
+    });
+    runner.split = 'variant';
+    const gathered = await collectInRunner({
+      runner,
+      runId: 'run-1',
+      evalConfig: { name: 'rounds' } as EvalConfig,
+      plugins: [],
+      groups: [group('v1', ['a']), group('v2', ['a'])],
+      secrets: {},
+      workDir,
+      signal: controller.signal,
+    });
+    expect(rounds).toEqual([1]);
+    expect(gathered.shards.map(({ round }) => round)).toEqual([1]);
+    expect(
+      gathered.result({ variant: 'v2', caseId: 'a', trial: 0 }).error
+    ).toBe('Missing: the run stopped before round 2 shard 1 started.');
+    expect(
+      gathered.result({ variant: 'v1', caseId: 'a', trial: 0 }).error
+    ).toBe(
+      'Missing: round 1 shard 1 ended before this trial came back (no result).'
+    );
+  });
+
+  it('gives no round to a shard split by case', async () => {
+    let round: ShardSpec['round'];
+    await collect(
+      fakeRunner(async (shard) => {
+        round = shard.round;
+        return ok;
+      }),
+      ['a']
+    );
+    expect(round).toBeUndefined();
   });
 });

@@ -260,6 +260,11 @@ const RunRecordSchema = z.looseObject({
     shards: z.number().int().positive().optional(),
     /** `--runner-option keep`, when not `never`. */
     keep: z.enum(['failed', 'always']).optional(),
+    /**
+     * `--runner-option split`, when not `case`: the trials ran a round per
+     * variant and settings, one round after another (ADR 0019).
+     */
+    split: z.enum(['variant']).optional(),
     /** The runner's own options, when it was given any. */
     options: z.looseObject({}).optional(),
     node: z.string().optional(),
@@ -274,6 +279,8 @@ const RunRecordSchema = z.looseObject({
       .array(
         z.looseObject({
           shard: z.number().int().positive(),
+          /** With `split: variant`, the shard's round, 1-based. */
+          round: z.number().int().positive().optional(),
           mst: z.string().optional(),
           image: z.string().optional(),
           /**
@@ -1010,6 +1017,7 @@ export async function writeRun(
       ...(facts.runner && facts.runner.keep !== 'never'
         ? { keep: facts.runner.keep }
         : {}),
+      ...(facts.runner?.split ? { split: facts.runner.split } : {}),
       ...(facts.runner && Object.keys(facts.runner.options).length
         ? { options: facts.runner.options }
         : {}),

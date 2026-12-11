@@ -162,6 +162,8 @@ export async function gradeInRunner(
     runId: prepared.replay.runId,
     shards: count,
     keep: runner.keep,
+    // Grading touches no client's state: its shards always run at once.
+    split: 'case',
     settings: settingsFor(
       prepared.configFile.settings as SettingsSections | undefined,
       runner.name

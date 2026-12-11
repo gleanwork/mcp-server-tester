@@ -162,6 +162,8 @@ describe('the docker runner', () => {
       'mst-20261011T020624Z-51a866-1'
     );
     expect(containerName('a run/x', 2)).toBe('mst-a-run-x-3');
+    // Each round of a run split by variant names its own (ADR 0019).
+    expect(containerName('run', 0, 2)).toBe('mst-run-r2-1');
   });
 
   it('runs one container per context at a time', async () => {

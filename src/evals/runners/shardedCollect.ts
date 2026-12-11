@@ -1,6 +1,7 @@
 /**
  * Collecting a run's trials in a runner (ADR 0004): split them into
- * shards by case, run the shards in parallel, and gather their results into
+ * shards by case, run the shards in parallel (with `split=variant`, a round
+ * per variant, one after another: ADR 0019), and gather their results into
  * one set the run grades as it grades a batch's.
  */
 import { createHash } from 'node:crypto';
@@ -11,6 +12,7 @@ import packageJson from '../../../package.json' with { type: 'json' };
 import type {
   ClientBatchRequest,
   ClientRunResult,
+  RunnerSplit,
   ShardOutcome,
   ShardProgress,
 } from '../evalFrameworkTypes.js';
@@ -156,6 +158,8 @@ export interface CollectInRunnerOptions {
 export interface ShardRecord {
   /** 1-based, as the run's log numbers shards. */
   shard: number;
+  /** With `split=variant`, the shard's round, 1-based (ADR 0019). */
+  round?: number;
   /** The worker's MST version. */
   mst?: string;
   /** The machine's image: `ref@id`, or what the worker reported. */
@@ -179,14 +183,56 @@ export interface GatheredResults {
   /** The trials with no result. */
   missing: TrialKey[];
   outcomes: ShardOutcome[];
-  /** Each shard that had work, in shard order. */
+  /** Each shard that had work, in shard order (round by round). */
   shards: ShardRecord[];
 }
 
 const keyString = (key: TrialKey) =>
   JSON.stringify([key.variant, key.caseId, key.trial]);
 
-/** Runs every group's requests in the runner, `runner.shards` at a time. */
+/**
+ * The rounds a run's groups are collected in, one after another (ADR 0019).
+ * Split by case, every group is in one round. Split by variant, a round
+ * holds one variant's groups with one set of settings, in the order the
+ * groups come: a round's shards change a client's shared state once, and
+ * no other round's shards run while they do.
+ */
+export function collectRounds(
+  groups: readonly RequestGroup[],
+  split: RunnerSplit
+): RequestGroup[][] {
+  const withWork = groups.filter((group) => group.requests.length > 0);
+  if (split === 'case') return withWork.length ? [withWork] : [];
+  const rounds = new Map<string, RequestGroup[]>();
+  for (const group of withWork) {
+    const key = stableJson([group.variant.name, group.requests[0]!.config]);
+    rounds.set(key, [...(rounds.get(key) ?? []), group]);
+  }
+  return [...rounds.values()];
+}
+
+/** A round's groups as its shards' batches; only the shards with work. */
+function shardsOf(
+  groups: readonly RequestGroup[],
+  count: number
+): Array<{ index: number; batches: RequestGroup[] }> {
+  return Array.from({ length: count }, (_, index) => ({
+    index,
+    batches: groups
+      .map((group) => ({
+        variant: group.variant,
+        requests: group.requests.filter(
+          (request) => shardOf(request.caseId, count) === index
+        ),
+      }))
+      .filter((batch) => batch.requests.length > 0),
+  })).filter((shard) => shard.batches.length > 0);
+}
+
+/**
+ * Runs every group's requests in the runner, `runner.shards` at a time: all
+ * at once, or with `split=variant` a round at a time (ADR 0019).
+ */
 export async function collectInRunner(
   options: CollectInRunnerOptions
 ): Promise<GatheredResults> {
@@ -205,24 +251,30 @@ export async function collectInRunner(
     runId: options.runId,
     shards: count,
     keep: runner.keep,
+    split: runner.split ?? 'case',
     settings: settingsFor(options.evalConfig.settings, runner.name),
     ...(options.evalConfig.client ? { client: options.evalConfig.client } : {}),
   });
-  const reasons = new Map<number, string>();
-  const outcomes: ShardOutcome[] = [];
-  const hellos = new Map<number, Extract<ShardProgress, { type: 'hello' }>>();
-  // The shards that have work, by index.
-  const shards = Array.from({ length: count }, (_, index) => ({
-    index,
-    batches: options.groups
-      .map((group) => ({
-        variant: group.variant,
-        requests: group.requests.filter(
-          (request) => shardOf(request.caseId, count) === index
-        ),
-      }))
-      .filter((batch) => batch.requests.length > 0),
-  })).filter((shard) => shard.batches.length > 0);
+  const rounds = collectRounds(options.groups, runner.split ?? 'case');
+  const byRound = runner.split === 'variant';
+  // Each trial's round (1-based; 0 when split by case), for the reason a
+  // missing trial gives.
+  const roundOf = new Map<string, number>();
+  rounds.forEach((groups, r) => {
+    for (const group of groups)
+      for (const { caseId, trial } of group.requests)
+        roundOf.set(
+          keyString({ variant: group.variant.name, caseId, trial }),
+          byRound ? r + 1 : 0
+        );
+  });
+  // A round's shard, as `<round>:<index>`.
+  const shardKey = (round: number, index: number) => `${round}:${index}`;
+  const reasons = new Map<string, string>();
+  const outcomes = new Map<string, ShardOutcome>();
+  const hellos = new Map<string, Extract<ShardProgress, { type: 'hello' }>>();
+  // The shards that had work, in the order they ran.
+  const ran: Array<{ round: number; index: number }> = [];
   const limiter = createLimiter(options.limits);
   const resources = new Map<string, string[]>();
   for (const group of options.groups)
@@ -236,191 +288,214 @@ export async function collectInRunner(
         trialResources(request.config.model, request.input.servers)
       );
   try {
-    await Promise.all(
-      shards.map(async ({ index, batches }) => {
-        const root = path.join(options.workDir, `shard-${index}`);
-        // Trials a worker asked to start: only those can have reached a client.
-        const asked = new Set<string>();
-        const runOnce = async (
-          dir: string,
-          attemptBatches: RequestGroup[],
-          attempt?: number
-        ): Promise<ShardOutcome> => {
-          const bundleDir = path.join(dir, 'bundle');
-          const resultsDir = path.join(dir, 'results');
-          // Room this shard's trials hold under the limits, until they're done.
-          // A shard that ended holds nothing: room it was still waiting for
-          // goes straight back, or a sibling waiting on it would never run.
-          const held = new Map<string, () => void>();
-          let ended = false;
-          const giveBack = (key: string) => {
-            held.get(key)?.();
-            held.delete(key);
-          };
-          // Read sequentially. A final result may add lifecycle or cleanup facts
-          // to an early transcript at the same path.
-          let reading = Promise.resolve();
-          const seen = new Map<string, string>();
-          // A read that fails doesn't stop the ones after it.
-          const read = (relative: string) =>
-            (reading = reading
-              .catch(() => {})
-              .then(async () => {
-                // A copy can race the worker's next write; a file that isn't
-                // here yet is read again after the shard's final copy.
-                const file = await readClientResult(
-                  path.join(resultsDir, relative)
-                );
-                const identity = JSON.stringify(file);
-                if (seen.get(relative) === identity) return;
-                seen.set(relative, identity);
-                const result = await placeArtifacts(
-                  file.result as unknown as ClientRunResult,
-                  resultsDir,
-                  options.artifactsDir
-                    ? () => options.artifactsDir!(file.key)
-                    : undefined
-                );
-                results.set(keyString(file.key), result);
-                await options.onResult?.(file.key, result);
-              }));
-          const outcome = await settledShardOutcome(
-            { index },
-            options.signal,
-            async () => {
-              await writeShardBundle(bundleDir, {
-                runId: options.runId,
-                shard: { index, count },
-                mst: packageJson.version,
-                plugins: options.plugins,
-                ...(options.pluginPackages?.length
-                  ? { pluginPackages: options.pluginPackages }
-                  : {}),
-                evalConfig: options.evalConfig,
-                tokenServers: options.connectorTokens?.labels ?? [],
-                batches: attemptBatches,
-              });
-              return opened.runShard(
-                {
-                  runId: options.runId,
-                  index,
-                  count,
-                  work: 'collect',
-                  bundleDir,
-                  resultsDir,
-                  ...(attempt ? { attempt } : {}),
-                },
-                {
-                  progress(event) {
-                    if (event.type === 'hello') {
-                      hellos.set(index, event);
-                      log(
-                        `shard ${index + 1}/${count}: ${event.client} on MST ${event.mst}${event.platform ? `, ${event.platform}` : ''}${event.image ? ` (${event.image})` : ''}`
-                      );
-                    } else if (event.type === 'trial') {
-                      giveBack(keyString(event.key));
-                      log(
-                        `shard ${index + 1}/${count}: ${event.key.variant} ${event.key.caseId} #${event.key.trial + 1} ${event.status}`
-                      );
-                      read(event.path).catch(() => {});
-                    }
-                  },
-                  async requestTokens({ servers }) {
-                    return {
-                      byServer:
-                        (await options.connectorTokens?.tokens(servers)) ?? {},
-                      env: options.secrets,
-                    };
-                  },
-                  async acquire(key) {
-                    const id = keyString(key);
-                    asked.add(id);
-                    const release = await limiter.acquire(
-                      resources.get(id) ?? []
-                    );
-                    if (ended) release();
-                    else held.set(id, release);
-                  },
-                },
-                options.signal
-              );
-            }
-          );
-          // A shard that ended gives back whatever its trials still held.
-          ended = true;
-          for (const key of [...held.keys()]) giveBack(key);
-          await reading.catch(() => {});
-          // Closing a session can add cleanup failures and lifecycle timings.
-          // Re-read the final copy even if an early trial event saved this path.
-          for (const relative of await resultFiles(resultsDir))
-            await read(relative).catch(() => {});
-          await reading.catch(() => {});
-          return outcome;
-        };
-        let outcome = await runOnce(root, batches);
-        // Trials the shard never sent run once more, on a new machine (ADR 0018).
-        const unsent =
-          outcome.cancelled || options.signal.aborted
-            ? []
-            : batches
-                .map(({ variant, requests }) => ({
-                  variant,
-                  requests: requests.filter(({ caseId, trial }) => {
-                    const id = keyString({
-                      variant: variant.name,
-                      caseId,
-                      trial,
-                    });
-                    const result = results.get(id);
-                    return (
-                      result !== undefined &&
-                      !asked.has(id) &&
-                      isUnsentTrial(result)
-                    );
-                  }),
-                }))
-                .filter(({ requests }) => requests.length > 0);
-        if (unsent.length) {
-          const size = unsent.reduce(
-            (total, { requests }) => total + requests.length,
-            0
-          );
-          log(
-            `shard ${index + 1}/${count}: ${size} trial(s) were never sent; running them on a new machine`
-          );
-          const rerun = await runOnce(path.join(root, 'rerun'), unsent, 2);
-          const gathered = batches.flatMap(({ variant, requests }) =>
-            requests.flatMap(({ caseId, trial }) => {
-              const result = results.get(
-                keyString({ variant: variant.name, caseId, trial })
-              );
-              return result ? [result] : [];
-            })
-          );
-          const infra = gathered.filter(isInfrastructure).length;
-          const reason = [outcome.reason, rerun.reason]
-            .filter(Boolean)
-            .join(' Rerun: ');
-          const note = [outcome.note, rerun.note]
-            .filter(Boolean)
-            .join(' Rerun: ');
-          outcome = {
-            ok: outcome.ok && rerun.ok,
-            cancelled: rerun.cancelled,
-            collected: gathered.length - infra,
-            infra,
-            ...(reason ? { reason } : {}),
-            ...(note ? { note } : {}),
-          };
-        }
-        outcomes[index] = outcome;
-        if (!outcome.ok)
-          reasons.set(index, outcome.reason ?? 'it did not finish');
+    for (const [r, groups] of rounds.entries()) {
+      // A stopped run starts no other round; its trials stay missing.
+      if (options.signal.aborted) break;
+      const roundNumber = byRound ? r + 1 : 0;
+      const round = byRound
+        ? { index: roundNumber, count: rounds.length }
+        : undefined;
+      const shards = shardsOf(groups, count);
+      if (round)
         log(
-          `shard ${index + 1}/${count}: ${outcome.ok ? `done${outcome.note ? `, but ${outcome.note}` : ''}` : `stopped: ${outcome.reason}`}`
+          `round ${round.index}/${round.count}: ${groups[0]!.variant.name}, ${groups.reduce((total, group) => total + group.requests.length, 0)} trial(s) on ${shards.length} shard(s)`
         );
-      })
-    );
+      ran.push(...shards.map(({ index }) => ({ round: roundNumber, index })));
+      await Promise.all(
+        shards.map(async ({ index, batches }) => {
+          const id = shardKey(roundNumber, index);
+          const name = `${round ? `round ${round.index}/${round.count} ` : ''}shard ${index + 1}/${count}`;
+          const root = path.join(
+            options.workDir,
+            ...(round ? [`round-${round.index}`] : []),
+            `shard-${index}`
+          );
+          // Trials a worker asked to start: only those can have reached a client.
+          const asked = new Set<string>();
+          const runOnce = async (
+            dir: string,
+            attemptBatches: RequestGroup[],
+            attempt?: number
+          ): Promise<ShardOutcome> => {
+            const bundleDir = path.join(dir, 'bundle');
+            const resultsDir = path.join(dir, 'results');
+            // Room this shard's trials hold under the limits, until they're done.
+            // A shard that ended holds nothing: room it was still waiting for
+            // goes straight back, or a sibling waiting on it would never run.
+            const held = new Map<string, () => void>();
+            let ended = false;
+            const giveBack = (key: string) => {
+              held.get(key)?.();
+              held.delete(key);
+            };
+            // Read sequentially. A final result may add lifecycle or cleanup facts
+            // to an early transcript at the same path.
+            let reading = Promise.resolve();
+            const seen = new Map<string, string>();
+            // A read that fails doesn't stop the ones after it.
+            const read = (relative: string) =>
+              (reading = reading
+                .catch(() => {})
+                .then(async () => {
+                  // A copy can race the worker's next write; a file that isn't
+                  // here yet is read again after the shard's final copy.
+                  const file = await readClientResult(
+                    path.join(resultsDir, relative)
+                  );
+                  const identity = JSON.stringify(file);
+                  if (seen.get(relative) === identity) return;
+                  seen.set(relative, identity);
+                  const result = await placeArtifacts(
+                    file.result as unknown as ClientRunResult,
+                    resultsDir,
+                    options.artifactsDir
+                      ? () => options.artifactsDir!(file.key)
+                      : undefined
+                  );
+                  results.set(keyString(file.key), result);
+                  await options.onResult?.(file.key, result);
+                }));
+            const outcome = await settledShardOutcome(
+              { index },
+              options.signal,
+              async () => {
+                await writeShardBundle(bundleDir, {
+                  runId: options.runId,
+                  shard: { index, count },
+                  mst: packageJson.version,
+                  plugins: options.plugins,
+                  ...(options.pluginPackages?.length
+                    ? { pluginPackages: options.pluginPackages }
+                    : {}),
+                  evalConfig: options.evalConfig,
+                  tokenServers: options.connectorTokens?.labels ?? [],
+                  batches: attemptBatches,
+                });
+                return opened.runShard(
+                  {
+                    runId: options.runId,
+                    index,
+                    count,
+                    work: 'collect',
+                    bundleDir,
+                    resultsDir,
+                    ...(attempt ? { attempt } : {}),
+                    ...(round ? { round } : {}),
+                  },
+                  {
+                    progress(event) {
+                      if (event.type === 'hello') {
+                        hellos.set(id, event);
+                        log(
+                          `${name}: ${event.client} on MST ${event.mst}${event.platform ? `, ${event.platform}` : ''}${event.image ? ` (${event.image})` : ''}`
+                        );
+                      } else if (event.type === 'trial') {
+                        giveBack(keyString(event.key));
+                        log(
+                          `${name}: ${event.key.variant} ${event.key.caseId} #${event.key.trial + 1} ${event.status}`
+                        );
+                        read(event.path).catch(() => {});
+                      }
+                    },
+                    async requestTokens({ servers }) {
+                      return {
+                        byServer:
+                          (await options.connectorTokens?.tokens(servers)) ??
+                          {},
+                        env: options.secrets,
+                      };
+                    },
+                    async acquire(key) {
+                      const id = keyString(key);
+                      asked.add(id);
+                      const release = await limiter.acquire(
+                        resources.get(id) ?? []
+                      );
+                      if (ended) release();
+                      else held.set(id, release);
+                    },
+                  },
+                  options.signal
+                );
+              }
+            );
+            // A shard that ended gives back whatever its trials still held.
+            ended = true;
+            for (const key of [...held.keys()]) giveBack(key);
+            await reading.catch(() => {});
+            // Closing a session can add cleanup failures and lifecycle timings.
+            // Re-read the final copy even if an early trial event saved this path.
+            for (const relative of await resultFiles(resultsDir))
+              await read(relative).catch(() => {});
+            await reading.catch(() => {});
+            return outcome;
+          };
+          let outcome = await runOnce(root, batches);
+          // Trials the shard never sent run once more, on a new machine (ADR 0018).
+          const unsent =
+            outcome.cancelled || options.signal.aborted
+              ? []
+              : batches
+                  .map(({ variant, requests }) => ({
+                    variant,
+                    requests: requests.filter(({ caseId, trial }) => {
+                      const id = keyString({
+                        variant: variant.name,
+                        caseId,
+                        trial,
+                      });
+                      const result = results.get(id);
+                      return (
+                        result !== undefined &&
+                        !asked.has(id) &&
+                        isUnsentTrial(result)
+                      );
+                    }),
+                  }))
+                  .filter(({ requests }) => requests.length > 0);
+          if (unsent.length) {
+            const size = unsent.reduce(
+              (total, { requests }) => total + requests.length,
+              0
+            );
+            log(
+              `${name}: ${size} trial(s) were never sent; running them on a new machine`
+            );
+            const rerun = await runOnce(path.join(root, 'rerun'), unsent, 2);
+            const gathered = batches.flatMap(({ variant, requests }) =>
+              requests.flatMap(({ caseId, trial }) => {
+                const result = results.get(
+                  keyString({ variant: variant.name, caseId, trial })
+                );
+                return result ? [result] : [];
+              })
+            );
+            const infra = gathered.filter(isInfrastructure).length;
+            const reason = [outcome.reason, rerun.reason]
+              .filter(Boolean)
+              .join(' Rerun: ');
+            const note = [outcome.note, rerun.note]
+              .filter(Boolean)
+              .join(' Rerun: ');
+            outcome = {
+              ok: outcome.ok && rerun.ok,
+              cancelled: rerun.cancelled,
+              collected: gathered.length - infra,
+              infra,
+              ...(reason ? { reason } : {}),
+              ...(note ? { note } : {}),
+            };
+          }
+          outcomes.set(id, outcome);
+          if (!outcome.ok)
+            reasons.set(id, outcome.reason ?? 'it did not finish');
+          log(
+            `${name}: ${outcome.ok ? `done${outcome.note ? `, but ${outcome.note}` : ''}` : `stopped: ${outcome.reason}`}`
+          );
+        })
+      );
+      if (round) log(`round ${round.index}/${round.count}: done`);
+    }
   } finally {
     await opened.close();
   }
@@ -431,20 +506,29 @@ export async function collectInRunner(
       const found = results.get(keyString(key));
       if (found) return found;
       const shard = shardOf(key.caseId, count);
+      const round = roundOf.get(keyString(key)) ?? 0;
+      const id = shardKey(round, shard);
+      const where = `${round ? `round ${round} ` : ''}shard ${shard + 1}`;
       return {
         finalText: '',
         events: [],
-        error: `Missing: shard ${shard + 1} ended before this trial came back (${reasons.get(shard) ?? 'no result'}).`,
+        error: outcomes.has(id)
+          ? `Missing: ${where} ended before this trial came back (${reasons.get(id) ?? 'no result'}).`
+          : `Missing: the run stopped before ${where} started.`,
         diagnostics: { failureKind: 'missing' },
       };
     },
     missing,
-    outcomes: outcomes.filter(Boolean),
-    shards: shards.map(({ index }) => {
-      const hello = hellos.get(index);
-      const outcome = outcomes[index];
+    outcomes: ran.flatMap(({ round, index }) => {
+      const outcome = outcomes.get(shardKey(round, index));
+      return outcome ? [outcome] : [];
+    }),
+    shards: ran.map(({ round, index }) => {
+      const hello = hellos.get(shardKey(round, index));
+      const outcome = outcomes.get(shardKey(round, index));
       return {
         shard: index + 1,
+        ...(round ? { round } : {}),
         ...(hello ? { mst: hello.mst, client: hello.client } : {}),
         ...(hello?.image ? { image: hello.image } : {}),
         ...(hello?.platform ? { platform: hello.platform } : {}),
