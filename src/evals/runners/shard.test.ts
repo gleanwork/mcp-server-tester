@@ -625,7 +625,7 @@ describe('runShardOverChannel', () => {
     expect(copies).toBe(3);
   });
 
-  it('fails a worker on another MST version at hello, and cancels it', async () => {
+  it('fails a worker on another MST version at hello, and cancels it, without waiting to recover results', async () => {
     const { channel, sent } = scriptedChannel([
       JSON.stringify({
         type: 'hello',
@@ -634,12 +634,18 @@ describe('runShardOverChannel', () => {
         client: { name: 'cowork' },
       }),
     ]);
+    let copies = 0;
+    channel.get = async () => {
+      copies++;
+    };
+    // The default timings: a recovery would wait 90 s, past the test's timeout.
     const outcome = await runShardOverChannel(
       channel,
       spec,
       quiet,
       new AbortController().signal
     );
+    expect(copies).toBe(1);
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toBe(
       `The worker runs MST 0.0.1, but this run uses ${packageJson.version}: install the same version in the worker's image.`
@@ -696,6 +702,7 @@ describe('runShardOverChannel', () => {
       'a stray log line',
       JSON.stringify({ type: 'trial', key: 'nope' }),
     ]);
+    // A worker that broke the protocol has nothing more to send: no wait.
     const outcome = await runShardOverChannel(
       channel,
       spec,
@@ -842,7 +849,230 @@ describe('runShardOverChannel failures before the worker speaks', () => {
   });
 });
 
+/** A channel whose worker prints `stdout` and exits with `code` on its own. */
+function exitingChannel(stdout: string[], code: number): WorkerChannel {
+  return {
+    exec(_argv, { stdin }) {
+      void (async () => {
+        for await (const _line of stdin);
+      })();
+      return {
+        stdout: (async function* () {
+          for (const line of stdout) yield `${line}\n`;
+        })(),
+        stderr: (async function* () {})(),
+        exit: Promise.resolve(code),
+      };
+    },
+    async put() {},
+    async get() {},
+  };
+}
+
+/**
+ * Makes `channel`'s copies fail `failures` times, as a Docker daemon out of
+ * reach does, then bring back `files`. Each copy is recorded.
+ */
+function losing(channel: WorkerChannel, failures: number, files: string[]) {
+  const copies: Array<{ at: number; ok: boolean }> = [];
+  channel.get = async (_remoteDir, localDir) => {
+    const ok = copies.filter((copy) => !copy.ok).length >= failures;
+    copies.push({ at: Date.now(), ok });
+    if (!ok) throw new Error('Cannot connect to the Docker daemon');
+    for (const file of files) {
+      await fs.mkdir(path.dirname(path.join(localDir, file)), {
+        recursive: true,
+      });
+      await fs.writeFile(path.join(localDir, file), '{}');
+    }
+  };
+  return copies;
+}
+
+const hello = JSON.stringify({
+  type: 'hello',
+  protocol: 'mst.shard/v1',
+  mst: packageJson.version,
+  client: { name: 'cowork' },
+});
+
+describe('runShardOverChannel after a worker ends without done', () => {
+  // The worker gives up on a silent coordinator within silenceMs and a
+  // heartbeat, and has written what it didn't send by the next one.
+  const timing = { silenceMs: 50, heartbeatMs: 10, cancelGraceMs: 10 };
+  const settleMs = timing.silenceMs + 2 * timing.heartbeatMs;
+  // Two results and a file of a trial's artifacts, which isn't one.
+  const files = ['0/0.json', '0/1.json', '0/0.artifacts/session.json'];
+
+  it.each([
+    {
+      ending: 'goes silent',
+      channel: () => scriptedChannel([hello]).channel,
+      reason: 'The worker sent nothing for 0 s; its channel may be gone.',
+    },
+    {
+      ending: 'exits while its channel is down',
+      channel: () => exitingChannel([hello], 1),
+      reason: 'The worker exited (code 1) before it finished.',
+    },
+  ])(
+    'copies its results back once it should have written them, retrying until a copy works: a worker that $ending',
+    async ({ channel: make, reason }) => {
+      const root = await tempDir();
+      const channel = make();
+      const copies = losing(channel, 3, files);
+      const outcome = await runShardOverChannel(
+        channel,
+        { ...spec, resultsDir: path.join(root, 'results') },
+        quiet,
+        new AbortController().signal,
+        { ...timing, recoverMs: 5_000 }
+      );
+      expect(outcome).toMatchObject({
+        ok: false,
+        reason: `${reason} 2 more result(s) came back from its machine afterwards.`,
+      });
+      // The final copy, then three tries from when the worker should have
+      // written its results, the last of which works. No more after it.
+      expect(copies.map((copy) => copy.ok)).toEqual([
+        false,
+        false,
+        false,
+        true,
+      ]);
+      expect(copies[1]!.at - copies[0]!.at).toBeGreaterThanOrEqual(
+        settleMs - 5
+      );
+    }
+  );
+
+  it("gives up after the recovery window, leaving the shard's trials missing", async () => {
+    const root = await tempDir();
+    const resultsDir = path.join(root, 'results');
+    const { channel } = scriptedChannel([hello]);
+    const copies = losing(channel, Infinity, files);
+    const started = Date.now();
+    const outcome = await runShardOverChannel(
+      channel,
+      { ...spec, resultsDir },
+      quiet,
+      new AbortController().signal,
+      { ...timing, recoverMs: 100 }
+    );
+    expect(outcome.reason).toBe(
+      'The worker sent nothing for 0 s; its channel may be gone.'
+    );
+    expect(copies.length).toBeGreaterThan(2);
+    expect(copies.every((copy) => !copy.ok)).toBe(true);
+    // Silence, the wait for the worker, then the window: no longer.
+    expect(copies.at(-1)!.at - started).toBeLessThan(
+      timing.silenceMs + settleMs + 100 + 1_000
+    );
+    await expect(fs.readdir(resultsDir)).rejects.toThrow();
+  });
+
+  it('stops waiting when the run is cancelled during the wait', async () => {
+    const controller = new AbortController();
+    const { channel } = scriptedChannel([hello]);
+    const copies = losing(channel, Infinity, files);
+    const get = channel.get;
+    // Cancelled while the coordinator waits for the worker to give up.
+    channel.get = async (remoteDir, localDir) => {
+      setTimeout(() => controller.abort(), 20);
+      return get(remoteDir, localDir);
+    };
+    const started = Date.now();
+    const outcome = await runShardOverChannel(
+      channel,
+      spec,
+      quiet,
+      controller.signal,
+      // A worker that would take 10 s to give up, and a 5-minute window.
+      { silenceMs: 50, heartbeatMs: 5_000 }
+    );
+    expect(outcome.reason).toBe(
+      'The worker sent nothing for 0 s; its channel may be gone.'
+    );
+    expect(copies).toHaveLength(1);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('copies once from a cancelled shard, a finished one, and a worker that exited over a channel that copies', async () => {
+    // The default timing: any wait would outlast the test.
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const done = JSON.stringify({
+      type: 'done',
+      collected: 2,
+      infra: 0,
+      cancelled: false,
+      cleanup: 'ok',
+    });
+    for (const { channel, signal, failures, outcome } of [
+      {
+        channel: scriptedChannel([hello]).channel,
+        signal: cancelled.signal,
+        failures: Infinity,
+        outcome: { cancelled: true, reason: 'The shard was cancelled.' },
+      },
+      // A copy that fails after `done` isn't retried.
+      {
+        channel: scriptedChannel([hello, done]).channel,
+        signal: new AbortController().signal,
+        failures: Infinity,
+        outcome: { ok: true, collected: 2 },
+      },
+      {
+        channel: exitingChannel([hello], 1),
+        signal: new AbortController().signal,
+        failures: 0,
+        outcome: {
+          ok: false,
+          reason: 'The worker exited (code 1) before it finished.',
+        },
+      },
+    ]) {
+      const copies = losing(channel, failures, []);
+      expect(
+        await runShardOverChannel(channel, spec, quiet, signal, {
+          cancelGraceMs: 10,
+        })
+      ).toMatchObject(outcome);
+      expect(copies).toHaveLength(1);
+    }
+  });
+});
+
 describe('machineRunner', () => {
+  it('disposes of a machine only after its results are recovered', async () => {
+    const order: string[] = [];
+    const { channel } = scriptedChannel([hello]);
+    const copies = losing(channel, 2, []);
+    const get = channel.get;
+    channel.get = async (remoteDir, localDir) => {
+      try {
+        await get(remoteDir, localDir);
+        order.push('copied');
+      } catch (error) {
+        order.push('copy failed');
+        throw error;
+      }
+    };
+    await machineRunner(
+      context(),
+      async () => ({
+        id: 'machine-1',
+        channel,
+        async dispose() {
+          order.push('disposed');
+        },
+      }),
+      { silenceMs: 50, heartbeatMs: 5, recoverMs: 5_000 }
+    ).runShard(spec, quiet, new AbortController().signal);
+    expect(copies).toHaveLength(3);
+    expect(order).toEqual(['copy failed', 'copy failed', 'copied', 'disposed']);
+  });
+
   it("folds a machine it couldn't delete into the shard's outcome, keeping a good shard good", async () => {
     const finish = (stdout: string[], keep: 'never' | 'failed') =>
       machineRunner(
@@ -854,7 +1084,7 @@ describe('machineRunner', () => {
             throw new Error('docker rm: device or resource busy');
           },
         }),
-        { silenceMs: 50, cancelGraceMs: 10 }
+        { silenceMs: 50, heartbeatMs: 5, cancelGraceMs: 10 }
       ).runShard(spec, quiet, new AbortController().signal);
     const done = JSON.stringify({
       type: 'done',
@@ -911,7 +1141,7 @@ describe('machineRunner', () => {
             diagnosed.push('disposed');
           },
         }),
-        { silenceMs: 50 }
+        { silenceMs: 50, heartbeatMs: 5 }
       ).runShard(spec, quiet, new AbortController().signal);
     const outcome = await run(async () => 'It ran out of memory.');
     expect(outcome.reason).toMatch(
@@ -974,7 +1204,7 @@ describe('machineRunner', () => {
           }) as unknown as Machine['diagnose'],
           async dispose() {},
         }),
-        { silenceMs: 50, cancelGraceMs: 10 }
+        { silenceMs: 50, heartbeatMs: 5, cancelGraceMs: 10 }
       ).runShard(spec, quiet, new AbortController().signal);
     expect(
       await run([
