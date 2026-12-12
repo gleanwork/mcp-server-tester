@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  containerChannel,
   containerName,
   contextPool,
   chatgptDockerRunArgs,
@@ -378,6 +379,161 @@ describe('delivering the inference token (a fake Docker CLI)', () => {
     ).rejects.toThrow('The run was cancelled.');
     expect(Date.now() - started).toBeLessThan(5_000);
   });
+});
+
+describe("copying a container's results back (a fake Docker CLI)", () => {
+  const remote = '/home/mst/work/results';
+  // The channel's marker is a second early: a file made just before a copy
+  // is copied again by the next one.
+  const pastMarker = () => new Promise((resolve) => setTimeout(resolve, 1100));
+
+  async function container() {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-get-'));
+    dirs.push(root);
+    await fs.mkdir(path.join(root, 'containers/mst-get-1/home/mst/work'), {
+      recursive: true,
+    });
+    vi.stubEnv('MST_DOCKER', mock('fakeDocker.mjs'));
+    vi.stubEnv('FAKE_DOCKER_ROOT', root);
+    const local = path.join(root, 'local');
+    const remoteFile = (file: string) =>
+      path.join(root, 'containers/mst-get-1', remote, file);
+    return {
+      local,
+      channel: containerChannel(undefined, 'mst-get-1'),
+      async write(file: string, content: string) {
+        await fs.mkdir(path.dirname(remoteFile(file)), { recursive: true });
+        await fs.writeFile(remoteFile(file), content);
+      },
+      mkdir: (dir: string) => fs.mkdir(remoteFile(dir), { recursive: true }),
+      read: (file: string) =>
+        fs.readFile(path.join(local, file), 'utf8').catch(() => undefined),
+      /** What each Docker call did: its command, or `exec`'s. */
+      async calls() {
+        const log = await fs
+          .readFile(path.join(root, 'calls.jsonl'), 'utf8')
+          .catch(() => '');
+        return log
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => {
+            const { args } = JSON.parse(line) as { args: string[] };
+            return args[0] === 'cp'
+              ? `cp ${args[1]}`
+              : args[args.indexOf('mst-get-1') + 1]!;
+          });
+      },
+    };
+  }
+  const fullCopy = `cp mst-get-1:${remote}/.`;
+  const stagedCopy = expect.stringMatching(
+    /^cp mst-get-1:\/tmp\/mst-get-[0-9a-f]{16}\/stage\/results\/\.$/
+  );
+
+  it('copies everything the first time, then only what changed', async () => {
+    const box = await container();
+    await box.write('b/0.json', 'first');
+    await box.write('b/1.json', 'kept');
+    await pastMarker();
+    await box.channel.get(remote, box.local);
+    expect(await box.calls()).toEqual(['mkdir', 'touch', fullCopy]);
+    expect(await box.read('b/1.json')).toBe('kept');
+
+    // A file copied again would lose this.
+    await fs.writeFile(path.join(box.local, 'b/1.json'), 'here only');
+    await box.write('b/0.json', 'second');
+    await box.write('b/2.json', 'new');
+    await box.write('b/3.json.ab12.tmp', 'half written');
+    await box.mkdir('b/2.artifacts');
+    await pastMarker();
+    await box.channel.get(remote, box.local);
+    expect((await box.calls()).slice(3)).toEqual([
+      'touch',
+      'find',
+      'find',
+      stagedCopy,
+    ]);
+    expect(await box.read('b/0.json')).toBe('second');
+    expect(await box.read('b/2.json')).toBe('new');
+    expect(await box.read('b/1.json')).toBe('here only');
+    expect(await box.read('b/3.json.ab12.tmp')).toBeUndefined();
+    expect(
+      (await fs.stat(path.join(box.local, 'b/2.artifacts'))).isDirectory()
+    ).toBe(true);
+
+    // Nothing changed: nothing to copy.
+    await box.channel.get(remote, box.local);
+    expect((await box.calls()).slice(7)).toEqual(['touch', 'find', 'find']);
+  }, 20_000);
+
+  it('leaves the marker where it was when a copy fails, so the next copy takes what it missed', async () => {
+    const box = await container();
+    await box.write('a.json', 'a');
+    await pastMarker();
+    await box.channel.get(remote, box.local);
+    await box.write('b.json', 'b');
+    // b.json is older than the failed copy's marker.
+    await pastMarker();
+    vi.stubEnv('FAKE_DOCKER_GET_FAIL', '1');
+    await expect(box.channel.get(remote, box.local)).resolves.toBeUndefined();
+    expect(await box.read('b.json')).toBeUndefined();
+    // A staged copy that fails isn't followed by a full one.
+    expect((await box.calls()).slice(3)).toEqual([
+      'touch',
+      'find',
+      'find',
+      stagedCopy,
+    ]);
+    vi.stubEnv('FAKE_DOCKER_GET_FAIL', '');
+    await box.channel.get(remote, box.local);
+    expect((await box.calls()).at(-1)).toEqual(stagedCopy);
+    expect(await box.read('b.json')).toBe('b');
+  }, 20_000);
+
+  it("copies everything when the changes can't be staged, and goes on from there", async () => {
+    const box = await container();
+    await box.write('a.json', 'a');
+    await box.channel.get(remote, box.local);
+    await box.write('b.json', 'b');
+    vi.stubEnv('FAKE_DOCKER_STAGE_FAIL', '1');
+    await box.channel.get(remote, box.local);
+    expect((await box.calls()).at(-1)).toBe(fullCopy);
+    expect(await box.read('b.json')).toBe('b');
+    vi.stubEnv('FAKE_DOCKER_STAGE_FAIL', '');
+    await box.write('c.json', 'c');
+    await box.channel.get(remote, box.local);
+    expect((await box.calls()).at(-1)).toEqual(stagedCopy);
+    expect(await box.read('c.json')).toBe('c');
+  }, 20_000);
+
+  it('copies nothing, without failing, before the directory exists, and all of it once it does', async () => {
+    const box = await container();
+    await expect(box.channel.get(remote, box.local)).resolves.toBeUndefined();
+    expect(await fs.readdir(box.local)).toEqual([]);
+    await box.write('a.json', 'a');
+    await box.channel.get(remote, box.local);
+    expect((await box.calls()).slice(3)).toEqual(['touch', fullCopy]);
+    expect(await box.read('a.json')).toBe('a');
+  }, 20_000);
+
+  it('copies a directory once at a time', async () => {
+    const box = await container();
+    await box.write('a.json', 'a');
+    await Promise.all([
+      box.channel.get(remote, box.local),
+      box.channel.get(remote, box.local),
+    ]);
+    expect(await box.calls()).toEqual([
+      'mkdir',
+      'touch',
+      fullCopy,
+      'touch',
+      'find',
+      'find',
+      stagedCopy,
+    ]);
+  }, 20_000);
 });
 
 describe("the image's Cowork VM bundle manifest (bin/vm-bundle-manifest.mjs)", () => {

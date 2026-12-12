@@ -3,7 +3,8 @@
  * container from MST's Linux Cowork image (docker/cowork-linux), or, for a
  * ChatGPT or Codex app eval, its Linux ChatGPT image (docker/chatgpt-linux), on a Docker
  * context. The channel is the Docker CLI: `docker exec` runs `mst collect`
- * as the desktop user, and `docker cp` moves the bundle and results.
+ * as the desktop user, and `docker cp` moves the bundle and results: the
+ * results in full the first time, then only the files that changed.
  *
  * Cowork's VM listens on a host-wide vsock port, so each Docker context runs
  * one Cowork container at a time; `contexts=a,b` spreads shards over several.
@@ -17,6 +18,7 @@
  * Cowork inference, and contexts shared, as nothing holds the vsock port.
  */
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -712,10 +714,11 @@ async function waitForDesktop(
 }
 
 /** The channel to a container: the Docker CLI on its context. */
-function containerChannel(
+export function containerChannel(
   context: string | undefined,
   name: string
 ): WorkerChannel {
+  const syncs = new Map<string, DirectorySync>();
   return {
     exec(argv, { stdin, signal }) {
       const child = spawn(
@@ -790,10 +793,129 @@ function containerChannel(
     },
     async get(remoteDir, localDir) {
       await fs.mkdir(localDir, { recursive: true });
-      // Nothing to copy yet is fine: the trials are missing, not the run.
-      await docker(context, ['cp', `${name}:${remoteDir}/.`, localDir]);
+      const key = `${remoteDir}\0${localDir}`;
+      let sync = syncs.get(key);
+      if (!sync) syncs.set(key, (sync = { ready: false, queue: undefined }));
+      // One copy of a directory at a time: two would race for its marker.
+      const run = () => syncDirectory(context, name, remoteDir, localDir, sync);
+      await (sync.queue = (sync.queue ?? Promise.resolve()).then(run, run));
     },
   };
+}
+
+/**
+ * What a container channel knows about a directory it copies back: the
+ * marker, in the container, of its last copy that succeeded. A marker is a
+ * file whose modification time, by the container's clock, is a second
+ * before the copy started; the files whose status changed after it are
+ * the ones to copy next time.
+ */
+interface DirectorySync {
+  /** The marker of the last copy that succeeded: none, a full copy is next. */
+  done?: 'a' | 'b';
+  /** The directory in the container for markers and staged files exists. */
+  ready: boolean;
+  queue: Promise<void> | undefined;
+}
+
+/**
+ * Copies `remoteDir` in container `name` into `localDir`: in full the first
+ * time, and after that only the files that changed since the last copy that
+ * succeeded. A worker saves its results as it goes, and a full copy for each
+ * moves the whole directory each time.
+ *
+ * Never throws. Nothing to copy yet is fine: the trials are missing, not the
+ * run. A copy that fails leaves the marker where it was, so the next copy
+ * takes what this one missed.
+ */
+async function syncDirectory(
+  context: string | undefined,
+  name: string,
+  remoteDir: string,
+  localDir: string,
+  sync: DirectorySync
+): Promise<void> {
+  const state = `/tmp/mst-get-${createHash('sha256').update(`${remoteDir}\0${localDir}`).digest('hex').slice(0, 16)}`;
+  const stage = `${state}/stage`;
+  const marker = (which: 'a' | 'b') => `${state}/${which}`;
+  const inContainer = (args: readonly string[], workDir?: string) =>
+    docker(context, [
+      'exec',
+      '-u',
+      'root',
+      ...(workDir ? ['-w', workDir] : []),
+      name,
+      ...args,
+    ]);
+  const next = sync.done === 'a' ? 'b' : 'a';
+  if (!sync.ready)
+    sync.ready = (await inContainer(['mkdir', '-p', stage])).code === 0;
+  // Made before anything is copied, and a second early: a file that changes
+  // in the clock tick the marker is made in is copied twice, never missed.
+  const marked =
+    sync.ready &&
+    (await inContainer(['touch', '-d', '1 second ago', marker(next)])).code ===
+      0;
+  // Undefined: nothing was staged, so the copy is a full one.
+  let copied: boolean | undefined;
+  // An empty stage: a file left from an earlier copy could be older than
+  // the one here.
+  if (
+    marked &&
+    sync.done &&
+    (await inContainer(['find', stage, '-mindepth', '1', '-delete'])).code === 0
+  ) {
+    // Stage what changed (files, and directories still empty), then copy
+    // the stage. A worker's half-written `.tmp` file is renamed away before
+    // it could be copied; the file it becomes is copied next time.
+    const parent = path.posix.dirname(remoteDir);
+    const base = path.posix.basename(remoteDir);
+    const staged = await inContainer(
+      [
+        'find',
+        base,
+        '-mindepth',
+        '1',
+        '-cnewer',
+        marker(sync.done),
+        '(',
+        '-type',
+        'f',
+        '!',
+        '-name',
+        '*.tmp',
+        '-o',
+        '-type',
+        'd',
+        '-empty',
+        ')',
+        '-print',
+        '-exec',
+        'cp',
+        '-pr',
+        '--parents',
+        '-t',
+        stage,
+        '{}',
+        '+',
+      ],
+      parent
+    );
+    if (staged.code === 0 && !staged.stdout.trim()) copied = true;
+    else if (staged.code === 0) {
+      // A copy of the stage that fails is tried again next time, from the
+      // same marker: a channel that dropped would fail a full copy too.
+      copied =
+        (await docker(context, ['cp', `${name}:${stage}/${base}/.`, localDir]))
+          .code === 0;
+    }
+  }
+  // The first copy, or one whose changes couldn't be staged: all of it.
+  if (copied === undefined)
+    copied =
+      (await docker(context, ['cp', `${name}:${remoteDir}/.`, localDir]))
+        .code === 0;
+  if (copied && marked) sync.done = next;
 }
 
 /** Keep both failures visible; never report a failed removal as success. */
