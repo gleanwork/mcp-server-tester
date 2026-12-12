@@ -323,6 +323,41 @@ describe('ChatGPT in the docker runner', () => {
   });
 });
 
+describe("a container's channel (a fake Docker CLI)", () => {
+  it('copies results back, finds none before the worker writes any, and fails when Docker is out of reach', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-channel-'));
+    dirs.push(root);
+    const work = path.join(root, 'containers', 'mst-run-1', 'home/mst/work');
+    await fs.mkdir(work, { recursive: true });
+    vi.stubEnv('MST_DOCKER', mock('fakeDocker.mjs'));
+    vi.stubEnv('FAKE_DOCKER_ROOT', root);
+    const channel = containerChannel(undefined, 'mst-run-1');
+    const local = path.join(root, 'local');
+    const remote = '/home/mst/work/results';
+
+    // No results directory yet: nothing to copy.
+    await channel.get(remote, local);
+    expect(await fs.readdir(local)).toEqual([]);
+
+    await fs.mkdir(path.join(work, 'results', '0'), { recursive: true });
+    await fs.writeFile(path.join(work, 'results', '0', '0.json'), '{}');
+    await channel.get(remote, local);
+    expect(await fs.readdir(path.join(local, '0'))).toEqual(['0.json']);
+
+    // A daemon out of reach, or a container that's gone, is a failed copy.
+    vi.stubEnv('FAKE_DOCKER_UNREACHABLE', '1');
+    await expect(channel.get(remote, local)).rejects.toThrow(
+      'Copying the results back failed: Cannot connect to the Docker daemon'
+    );
+    vi.stubEnv('FAKE_DOCKER_UNREACHABLE', '');
+    await expect(
+      containerChannel(undefined, 'mst-run-2').get(remote, local)
+    ).rejects.toThrow(
+      'Copying the results back failed: Error response from daemon: No such container: mst-run-2'
+    );
+  });
+});
+
 describe('delivering the inference token (a fake Docker CLI)', () => {
   async function container(denials: number): Promise<string> {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-token-'));
@@ -476,7 +511,10 @@ describe("copying a container's results back (a fake Docker CLI)", () => {
     // b.json is older than the failed copy's marker.
     await pastMarker();
     vi.stubEnv('FAKE_DOCKER_GET_FAIL', '1');
-    await expect(box.channel.get(remote, box.local)).resolves.toBeUndefined();
+    // The caller retries a copy that fails, so it hears about it.
+    await expect(box.channel.get(remote, box.local)).rejects.toThrow(
+      'Copying the results back failed: Error response from daemon: the connection dropped'
+    );
     expect(await box.read('b.json')).toBeUndefined();
     // A staged copy that fails isn't followed by a full one.
     expect((await box.calls()).slice(3)).toEqual([

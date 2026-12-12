@@ -713,6 +713,9 @@ async function waitForDesktop(
   );
 }
 
+/** How `docker cp` says a path isn't in the container. */
+const MISSING_PATH = 'Could not find the file';
+
 /** The channel to a container: the Docker CLI on its context. */
 export function containerChannel(
   context: string | undefined,
@@ -824,9 +827,10 @@ interface DirectorySync {
  * succeeded. A worker saves its results as it goes, and a full copy for each
  * moves the whole directory each time.
  *
- * Never throws. Nothing to copy yet is fine: the trials are missing, not the
- * run. A copy that fails leaves the marker where it was, so the next copy
- * takes what this one missed.
+ * Nothing to copy yet is fine: the trials are missing, not the run. A copy
+ * that fails leaves the marker where it was, so the next copy takes what
+ * this one missed, and rejects: a daemon or container out of reach is the
+ * caller's to retry.
  */
 async function syncDirectory(
   context: string | undefined,
@@ -858,6 +862,13 @@ async function syncDirectory(
       0;
   // Undefined: nothing was staged, so the copy is a full one.
   let copied: boolean | undefined;
+  // Why the copy failed, when it did.
+  let failed: DockerResult | undefined;
+  const copyOut = async (from: string) => {
+    const result = await docker(context, ['cp', `${name}:${from}/.`, localDir]);
+    if (result.code !== 0) failed = result;
+    return result.code === 0;
+  };
   // An empty stage: a file left from an earlier copy could be older than
   // the one here.
   if (
@@ -905,17 +916,19 @@ async function syncDirectory(
     else if (staged.code === 0) {
       // A copy of the stage that fails is tried again next time, from the
       // same marker: a channel that dropped would fail a full copy too.
-      copied =
-        (await docker(context, ['cp', `${name}:${stage}/${base}/.`, localDir]))
-          .code === 0;
+      copied = await copyOut(`${stage}/${base}`);
     }
   }
   // The first copy, or one whose changes couldn't be staged: all of it.
-  if (copied === undefined)
-    copied =
-      (await docker(context, ['cp', `${name}:${remoteDir}/.`, localDir]))
-        .code === 0;
+  if (copied === undefined) {
+    copied = await copyOut(remoteDir);
+    if (failed?.stderr.includes(MISSING_PATH)) return;
+  }
   if (copied && marked) sync.done = next;
+  if (failed)
+    throw new Error(
+      `Copying the results back failed: ${(failed.stderr || failed.stdout).trim().split('\n').slice(-3).join(' ')}`
+    );
 }
 
 /** Keep both failures visible; never report a failed removal as success. */
