@@ -68,7 +68,8 @@ async function fixture({
     resume: (
       run: string,
       runnerOptions?: Record<string, string>,
-      runner?: string
+      runner?: string,
+      grade?: false
     ) =>
       resumeRun({
         configPath,
@@ -77,6 +78,7 @@ async function fixture({
         run,
         ...(runnerOptions ? { runnerOptions } : {}),
         ...(runner ? { runner } : {}),
+        ...(grade === false ? { grade } : {}),
       }),
     run: (runnerOptions: Record<string, string>, grade = true) =>
       runEval({
@@ -320,20 +322,44 @@ describe('a run in a runner with shards', () => {
     expect(run.phases).toMatchObject({ collect: 'partial' });
   }, 90_000);
 
-  it('--resume leaves a run collected with --no-grade ungraded', async () => {
+  it.each([
+    ['without --no-grade', undefined],
+    ['with --no-grade', false as const],
+  ])(
+    '--resume %s leaves a run collected with --no-grade ungraded',
+    async (_label, grade) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const f = await fixture({ redact: false });
+      const partial = await f.run({ shards: '2', fail: '1' }, false);
+      const runId = path.basename(partial.outputDir);
+
+      const resumed = await f.resume(runId, { shards: '2' }, undefined, grade);
+
+      expect(resumed.summary.graded).toBe(false);
+      const run = await f.readJson<{ phases: unknown }>(
+        path.join(resumed.outputDir, 'run.json')
+      );
+      // Graded later, with `mst grade` (and its --runner), not by the resume.
+      expect(run.phases).toEqual({ collect: 'complete', grade: 'skipped' });
+    },
+    90_000
+  );
+
+  it('--resume --no-grade refuses a run that was graded, and leaves it as it was', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const f = await fixture({ redact: false });
-    const partial = await f.run({ shards: '2', fail: '1' }, false);
+    const partial = await f.run({ shards: '2', fail: '1' });
     const runId = path.basename(partial.outputDir);
 
-    const resumed = await f.resume(runId, { shards: '2' });
-
-    expect(resumed.summary.graded).toBe(false);
-    const run = await f.readJson<{ phases: unknown }>(
-      path.join(resumed.outputDir, 'run.json')
+    await expect(
+      f.resume(runId, { shards: '2' }, undefined, false)
+    ).rejects.toThrow(
+      `Run ${runId} was started with grading, and --resume completes a run as it was started, so it grades the run again: drop --no-grade.`
     );
-    // Graded later, with `mst grade` (and its --runner), not by the resume.
-    expect(run.phases).toEqual({ collect: 'complete', grade: 'skipped' });
+    const run = await f.readJson<{ phases: unknown }>(
+      path.join(partial.outputDir, 'run.json')
+    );
+    expect(run.phases).toEqual({ collect: 'partial', grade: 'complete' });
   }, 90_000);
 
   it('keeps run-wide limits across shards', async () => {
