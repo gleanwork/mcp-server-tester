@@ -37,6 +37,47 @@ function fail(message) {
   process.exit(1);
 }
 
+/** Any absolute container path, on this machine. */
+const at = (name, value) => path.join(containerRoot(name), value);
+
+/**
+ * `find <dir> -mindepth 1 -cnewer <marker> ( -type f ! -name *.tmp -o -type d
+ * -empty ) -print -exec cp -pr --parents -t <stage> {} +`, run in `workDir`:
+ * the docker channel staging what changed since its last copy.
+ * FAKE_DOCKER_STAGE_FAIL=1: the staging fails.
+ */
+function stageChanged(name, workDir, argv) {
+  if (process.env.FAKE_DOCKER_STAGE_FAIL) fail('find: staging failed');
+  const base = argv[1];
+  const since = fs.statSync(
+    at(name, argv[argv.indexOf('-cnewer') + 1])
+  ).mtimeMs;
+  const stage = at(name, argv[argv.indexOf('-t') + 1]);
+  const from = path.join(at(name, workDir), base);
+  if (!fs.existsSync(from)) fail(`find: '${base}': No such file or directory`);
+  const walk = (relative) => {
+    for (const entry of fs.readdirSync(path.join(from, relative))) {
+      const inner = path.join(relative, entry);
+      const source = path.join(from, inner);
+      const stat = fs.lstatSync(source);
+      const changed = stat.ctimeMs > since;
+      const target = path.join(stage, base, inner);
+      if (stat.isDirectory()) {
+        if (changed && fs.readdirSync(source).length === 0) {
+          fs.mkdirSync(target, { recursive: true });
+          process.stdout.write(`${path.join(base, inner)}\n`);
+        }
+        walk(inner);
+      } else if (stat.isFile() && changed && !entry.endsWith('.tmp')) {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.cpSync(source, target, { preserveTimestamps: true });
+        process.stdout.write(`${path.join(base, inner)}\n`);
+      }
+    }
+  };
+  walk('');
+}
+
 /** FAKE_DOCKER_OOM: containers out of memory, comma-separated, or `*`. */
 const outOfMemory = (name) => {
   const names = (process.env.FAKE_DOCKER_OOM ?? '').split(',');
@@ -147,12 +188,18 @@ if (command === 'image') {
     return match ? path.join(containerRoot(match[1]), match[2]) : value;
   };
   const source = resolve(from).replace(/\/\.$/, '');
+  // FAKE_DOCKER_GET_FAIL=1: copies out of a container fail.
+  if (process.env.FAKE_DOCKER_GET_FAIL && from.includes(':'))
+    fail('Error response from daemon: the connection dropped');
   if (!fs.existsSync(source)) fail(`no such path: ${from}`);
   fs.cpSync(source, resolve(to), { recursive: true });
 } else if (command === 'exec') {
   let index = 0;
-  while (rest[index]?.startsWith('-'))
+  let workDir = '/';
+  while (rest[index]?.startsWith('-')) {
+    if (rest[index] === '-w') workDir = rest[index + 1];
     index += ['-i'].includes(rest[index]) ? 1 : 2;
+  }
   const name = rest[index];
   const argv = rest.slice(index + 1);
   if (!fs.existsSync(containerRoot(name))) fail(`No such container: ${name}`);
@@ -205,6 +252,23 @@ if (command === 'image') {
     ['chown', 'pkill', '/opt/mst/bin/desktop-session'].includes(argv[0])
   ) {
     // Ownership and processes aren't modelled.
+  } else if (argv[0] === 'mkdir' && argv[1] === '-p') {
+    fs.mkdirSync(at(name, argv[2]), { recursive: true });
+  } else if (argv[0] === 'touch' && argv[1] === '-d') {
+    // `touch -d '1 second ago' <marker>`, the only date the channel uses.
+    if (argv[2] !== '1 second ago') fail(`touch: invalid date '${argv[2]}'`);
+    const marker = at(name, argv[3]);
+    fs.writeFileSync(marker, '');
+    const time = (Date.now() - 1000) / 1000;
+    fs.utimesSync(marker, time, time);
+  } else if (argv[0] === 'find' && argv.includes('-delete')) {
+    // `find <dir> -mindepth 1 -delete`: what's in it, not the directory.
+    const dir = at(name, argv[1]);
+    if (!fs.existsSync(dir)) fail(`find: '${argv[1]}': No such file`);
+    for (const entry of fs.readdirSync(dir))
+      fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+  } else if (argv[0] === 'find' && argv.includes('-cnewer')) {
+    stageChanged(name, workDir, argv);
   } else if (argv[0] === 'install' && argv[1] === '-d') {
     // `install -d [-o u -g g -m mode] dir`: the directory, without ownership.
     fs.mkdirSync(inside(name, argv.at(-1)), { recursive: true });

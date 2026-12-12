@@ -157,7 +157,7 @@ export default plugin;
 
   A runner definition can declare `os: 'macos' | 'linux'` when every machine that collects trials has that OS. MST checks each client's `requirements.os` against it when loading the eval, including variant and case clients. `local` uses the executing machine's OS; built-in `docker` declares Linux, even when started from macOS. Omit `os` when unknown or mixed. MST does not guess the OS or open a machine during validation. This metadata does not select a desktop implementation or fill in per-OS option defaults.
 
-  Most runners only create machines. `machineRunner` (from `./evals`) builds the rest: it copies the shard's bundle to the machine, starts the hidden `mst collect` there, answers the worker's `mst.shard/v1` messages (tokens, progress, heartbeats, cancel), copies the results back after each trial, and deletes the machine when the shard ends, or keeps it as `keep` says:
+  Most runners only create machines. `machineRunner` (from `./evals`) builds the rest: it copies the shard's bundle to the machine, starts the hidden `mst collect` there, answers the worker's `mst.shard/v1` messages (tokens, progress, heartbeats, cancel), copies the results back as trials finish, and deletes the machine when the shard ends, or keeps it as `keep` says:
 
   ```ts
   import { machineRunner } from '@gleanwork/mcp-server-tester/evals';
@@ -180,6 +180,8 @@ export default plugin;
     },
   };
   ```
+
+  The channel's `get` copies the results back: one call at a time, with another after the worker exits. Trials that finish during a copy wait for the next one, so a batch that saves many trials at once costs one more copy, not one each. Each call must leave the local directory with everything in the machine's, and a call can copy only what changed since its last call that succeeded, as the built-in `docker` runner does. A trial's progress is reported once a copy that started after it has ended. A `get` that fails is retried by the next call.
 
   A shard can run twice. When its first run ends with trials its client never received (the desktop wasn't available, or a reset failed and the rest were blocked), MST runs a shard with only those trials once more, with the same `index` and `attempt: 2` ([ADR 0018](./adr/0018-a-shard-runs-again-for-the-trials-it-never-sent.md)). A runner that names machines after `shard.index`, as above, should name the second one differently, and should free anything the first machine holds on its host before `dispose` returns.
 

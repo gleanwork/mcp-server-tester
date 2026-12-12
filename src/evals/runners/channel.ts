@@ -62,6 +62,51 @@ function inputQueue() {
   };
 }
 
+/**
+ * The worker's results, copied back as they come, one copy at a time. A
+ * result that arrives during a copy waits for the next one, which starts
+ * when the current one ends, so a burst of results (a batch saving its
+ * trials again as it finishes) costs one more copy, not one each.
+ *
+ * `after(then)` runs `then` once a copy that started after the call has
+ * ended, in the order of the calls, so a result's file is here when its
+ * progress is reported. A copy that fails is retried by the next one, and by
+ * the shard's final copy, which runs after `settle()`.
+ */
+function resultCopies(
+  copy: () => Promise<void>,
+  onError: (error: unknown) => void
+) {
+  let running: Promise<void> | undefined;
+  let waiting: Array<() => void> = [];
+  const start = (): Promise<void> => {
+    const covered = waiting;
+    waiting = [];
+    return Promise.resolve()
+      .then(copy)
+      .catch(() => {})
+      .then(() => {
+        for (const then of covered)
+          try {
+            then();
+          } catch (error) {
+            onError(error);
+          }
+        running = waiting.length ? start() : undefined;
+      });
+  };
+  return {
+    after(then: () => void) {
+      waiting.push(then);
+      running ??= start();
+    },
+    /** Waits for the copy in flight and the one queued after it. */
+    async settle() {
+      while (running) await running;
+    },
+  };
+}
+
 const STDERR_TAIL = 4096;
 
 /** The hidden command a shard's work runs on its machine. */
@@ -147,6 +192,10 @@ export async function runShardOverChannel(
     failure ??= reason;
     kill.abort();
   };
+  const copies = resultCopies(
+    () => channel.get(remoteResults, shard.resultsDir),
+    (error) => fail(error instanceof Error ? error.message : String(error))
+  );
   const listen = () => {
     clearTimeout(silence);
     // A worker that said `done` only has to exit.
@@ -209,11 +258,12 @@ export async function runShardOverChannel(
             fail(error instanceof Error ? error.message : String(error))
         );
       } else if (message.type === 'trial' || message.type === 'graded') {
-        // Copy as the results come, so a dropped channel loses at most one. A
-        // copy that fails (it can race the worker's next write) is retried
-        // by the next one, and by the final copy.
-        await channel.get(remoteResults, shard.resultsDir).catch(() => {});
-        events.progress(message);
+        // Copy as the results come, so a dropped channel loses little. The
+        // loop doesn't wait for the copy: the worker's next lines must keep
+        // the silence check quiet however long a copy takes. A copy that
+        // fails (it can race the worker's next write) is retried by the next
+        // one, and by the final copy.
+        copies.after(() => events.progress(message));
       } else if (message.type === 'heartbeat') {
         events.progress(message);
       } else {
@@ -245,6 +295,8 @@ export async function runShardOverChannel(
   const exitCode = await run.exit.catch(() => -1);
   clearTimeout(graceTimer);
   await readingStderr.catch(() => {});
+  // The copies results asked for first, then one more for whatever is left.
+  await copies.settle();
   try {
     await channel.get(remoteResults, shard.resultsDir);
   } catch {
