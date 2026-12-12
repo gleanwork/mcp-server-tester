@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  containerChannel,
   containerName,
   contextPool,
   chatgptDockerRunArgs,
@@ -788,6 +789,19 @@ describe('a run in docker (a fake Docker CLI)', () => {
       (await calls()).filter((call) => call.args[0] === 'run')
     ).toHaveLength(1);
   }, 60_000);
+
+  it("gives up on a results copy that never returns, so a dead context can't hold the shard", async () => {
+    // A context whose tunnel died but still accepts: `docker cp` never
+    // returns. The shard waits for that copy after every trial and when it
+    // ends, so before the bound, the run waited forever.
+    const { dir } = await fixture({ FAKE_DOCKER_CP_HANG: '1' });
+    const channel = containerChannel('ctx-a', 'mst-shard-1', {
+      copyTimeoutMs: 200,
+    });
+    const started = Date.now();
+    await channel.get('/home/mst/work/results', path.join(dir, 'results'));
+    expect(Date.now() - started).toBeLessThan(10_000);
+  }, 20_000);
 
   it.each([
     { keep: 'always', errorEnv: 'FAKE_DOCKER_STOP_ERROR' },
