@@ -99,7 +99,7 @@ npx mst grade 7f3c2a --config eval.json                          # grade the sto
 npx mst grade 7f3c2a.g2 --config eval.json --resume              # run only the judges that failed to run
 ```
 
-- **`run --resume`** collects only the trials that are missing or ended in a retryable infrastructure failure, then grades the whole run again. Only a runner collects trials, so a run collected locally needs `--runner`, or run its cases again with `--case`.
+- **`run --resume`** collects only the trials that are missing or ended in a retryable infrastructure failure, then grades the whole run again; a run collected with `--no-grade` stays ungraded, and only such a run takes `--no-grade` on the resume. Only a runner collects trials, so a run collected locally needs `--runner`, or run its cases again with `--case`.
 - **`grade`** runs no client. It grades the stored transcripts with the config's assertions and judges as they are now, and writes a new run, `<run-id>.g2`, then `.g3`. Use it after you change a judge, a threshold or an assertion.
 - **`--no-grade`** collects without grading, for grading later or somewhere else: `mst run --config eval.json --no-grade`, then `mst grade`.
 - **`grade --resume`** keeps every verdict the run has and runs only the judges that timed out or failed. It refuses when the judges changed. Grade in full then.

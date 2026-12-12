@@ -541,7 +541,7 @@ program
   )
   .option(
     '--resume <run>',
-    'Collect again only the trials a run is missing or lost to an infrastructure failure a retry can help, in its runner (not local; use --runner), and grade it again'
+    'Collect again only the trials a run is missing or lost to an infrastructure failure a retry can help, in its runner (not local; use --runner), and grade it again unless it was collected with --no-grade'
   )
   .option(
     '--no-report',
