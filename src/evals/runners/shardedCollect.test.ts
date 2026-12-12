@@ -15,7 +15,14 @@ import { batchFailure } from '../prepareClientBatch.js';
 import { infrastructureEnding } from '../trialEnding.js';
 import type { ResolvedRunner } from './builtinRunners.js';
 import type { EvalConfig } from '../evalConfig.js';
-import type { Runner, ShardSpec } from '../evalFrameworkTypes.js';
+import type {
+  Machine,
+  Runner,
+  ShardSpec,
+  WorkerChannel,
+} from '../evalFrameworkTypes.js';
+import { machineRunner } from './channel.js';
+import packageJson from '../../../package.json' with { type: 'json' };
 import type { CollectInRunnerOptions } from './shardedCollect.js';
 
 describe('requestGroups', () => {
@@ -669,6 +676,176 @@ describe('collectInRunner', () => {
         ok: false,
         reason: 'the second container stopped',
         note: 'first note Rerun: second note',
+      });
+    });
+
+    it("runs them once more when they come back from a worker whose channel was lost, and keeps the worker's other results", async () => {
+      const key = (caseId: string) => ({
+        variant: 'baseline',
+        caseId,
+        trial: 0,
+      });
+      const line = (message: object) => `${JSON.stringify(message)}\n`;
+      const hello = line({
+        type: 'hello',
+        protocol: SHARD_PROTOCOL,
+        mst: packageJson.version,
+        client: { name: 'cowork' },
+      });
+      // What the first worker wrote after it stopped hearing from this side:
+      // the trial it finished, the one waiting for room (asked to start, so
+      // it may have been sent), and the two it never asked to start.
+      const stopped =
+        'The coordinator sent nothing for 60 s; its channel may be gone.';
+      const firstRun: Record<string, ClientRunResult> = {
+        a: { finalText: 'answered a', events: [] },
+        b: {
+          finalText: '',
+          events: [],
+          error: `The cowork case failed: ${stopped}`,
+          diagnostics: { failureKind: 'process' },
+          telemetry: {
+            caseExecution: { status: 'failed', continuation: 'blocked' },
+          },
+        },
+        c: {
+          ...batchFailure('cowork', stopped),
+          error: `Not submitted because the cowork batch stopped: ${stopped}`,
+        },
+        d: {
+          ...batchFailure('cowork', stopped),
+          error: `Not submitted because the cowork batch stopped: ${stopped}`,
+        },
+      };
+      const machines: Array<{ attempt?: number; cases: string[] }> = [];
+      /**
+       * A machine whose worker writes `reply`'s results into `remote`. The
+       * first one's channel drops after it asks to start `a` and `b`: its
+       * copies fail twice, and its worker is never heard from again.
+       */
+      const machine = async (shard: ShardSpec): Promise<Machine> => {
+        const remote = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-remote-'));
+        dirs.push(remote);
+        let bundleDir = '';
+        let failures = shard.attempt === 2 ? 0 : 2;
+        const channel: WorkerChannel = {
+          exec(_argv, { stdin, signal }) {
+            void (async () => {
+              for await (const _line of stdin);
+            })();
+            const killed = new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true })
+            );
+            const stdout = (async function* () {
+              const bundle = await readShardBundle(bundleDir);
+              const requests = bundle.batches[0]!.requests;
+              const cases = requests.map((request) => request.caseId);
+              machines.push({ attempt: shard.attempt, cases });
+              await fs.mkdir(path.join(remote, '0'), { recursive: true });
+              const write = (index: number, result: ClientRunResult) =>
+                fs.writeFile(
+                  path.join(remote, `0/${index}.json`),
+                  JSON.stringify({
+                    format: SHARD_PROTOCOL,
+                    kind: 'client-result',
+                    key: key(cases[index]!),
+                    result,
+                  })
+                );
+              yield hello;
+              if (shard.attempt === 2) {
+                for (const [index, caseId] of cases.entries()) {
+                  yield line({ type: 'acquire', key: key(caseId) });
+                  await write(index, {
+                    finalText: `answered ${caseId} again`,
+                    events: [],
+                  });
+                  yield line({
+                    type: 'trial',
+                    key: key(caseId),
+                    status: 'collected',
+                    path: `0/${index}.json`,
+                  });
+                }
+                yield line({
+                  type: 'done',
+                  collected: cases.length,
+                  infra: 0,
+                  cancelled: false,
+                  cleanup: 'ok',
+                });
+              } else {
+                yield line({ type: 'acquire', key: key('a') });
+                yield line({ type: 'acquire', key: key('b') });
+                for (const [index, caseId] of cases.entries())
+                  await write(index, firstRun[caseId]!);
+              }
+              await killed;
+            })();
+            return {
+              stdout,
+              stderr: (async function* () {})(),
+              exit: killed.then(() => 137),
+            };
+          },
+          async put(localDir) {
+            bundleDir = localDir;
+          },
+          async get(_remoteDir, localDir) {
+            if (failures-- > 0)
+              throw new Error('Cannot connect to the Docker daemon');
+            await fs.cp(remote, localDir, { recursive: true });
+          },
+        };
+        return {
+          id: `machine-${shard.attempt ?? 1}`,
+          channel,
+          dispose: async () => {},
+        };
+      };
+      const runner = machineRunner(
+        { runId: 'run-1', shards: 1, keep: 'never' },
+        machine,
+        { silenceMs: 50, heartbeatMs: 5, cancelGraceMs: 10, recoverMs: 5_000 }
+      );
+      const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-gather-'));
+      dirs.push(workDir);
+      const gathered = await collectInRunner({
+        runner: fakeRunner(runner.runShard),
+        runId: 'run-1',
+        evalConfig: { name: 'gather' } as EvalConfig,
+        plugins: [],
+        groups: [
+          {
+            variant: { name: 'baseline' },
+            requests: ['a', 'b', 'c', 'd'].map((caseId) => ({
+              caseId,
+              trial: 0,
+              config: { type: 'cowork' },
+              input: { prompt: caseId, servers: [] },
+            })),
+          },
+        ],
+        secrets: {},
+        workDir,
+        signal: new AbortController().signal,
+      });
+      expect(machines).toEqual([
+        { attempt: undefined, cases: ['a', 'b', 'c', 'd'] },
+        { attempt: 2, cases: ['c', 'd'] },
+      ]);
+      expect(gathered.missing).toEqual([]);
+      const result = (caseId: string) => gathered.result(key(caseId));
+      expect(result('a').finalText).toBe('answered a');
+      expect(result('b').error).toBe(`The cowork case failed: ${stopped}`);
+      expect(result('c').finalText).toBe('answered c again');
+      expect(result('d').finalText).toBe('answered d again');
+      expect(gathered.outcomes[0]).toMatchObject({
+        ok: false,
+        collected: 3,
+        infra: 1,
+        reason:
+          'The worker sent nothing for 0 s; its channel may be gone. 4 more result(s) came back from its machine afterwards.',
       });
     });
 

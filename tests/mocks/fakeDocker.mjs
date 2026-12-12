@@ -23,6 +23,12 @@ fs.appendFileSync(
   path.join(ROOT, 'calls.jsonl'),
   `${JSON.stringify({ context, args })}\n`
 );
+// FAKE_DOCKER_UNREACHABLE=1: a daemon out of reach, as when the socket
+// forwarded to it is gone.
+if (process.env.FAKE_DOCKER_UNREACHABLE)
+  fail(
+    'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?'
+  );
 
 const containerRoot = (name) => path.join(ROOT, 'containers', name);
 /** A container path, on this machine. */
@@ -183,15 +189,29 @@ if (command === 'image') {
   // Nothing logged.
 } else if (command === 'cp') {
   const [from, to] = rest;
+  const inContainer = (value) => /^([^/:]+):(.*)$/.exec(value);
+  for (const value of [from, to]) {
+    const match = inContainer(value);
+    if (match && !fs.existsSync(containerRoot(match[1])))
+      fail(`Error response from daemon: No such container: ${match[1]}`);
+  }
   const resolve = (value) => {
-    const match = /^([^/:]+):(.*)$/.exec(value);
+    const match = inContainer(value);
     return match ? path.join(containerRoot(match[1]), match[2]) : value;
   };
   const source = resolve(from).replace(/\/\.$/, '');
   // FAKE_DOCKER_GET_FAIL=1: copies out of a container fail.
   if (process.env.FAKE_DOCKER_GET_FAIL && from.includes(':'))
     fail('Error response from daemon: the connection dropped');
-  if (!fs.existsSync(source)) fail(`no such path: ${from}`);
+  // Docker's own messages: a path the container doesn't have, or a local one.
+  if (!fs.existsSync(source)) {
+    const match = inContainer(from);
+    fail(
+      match
+        ? `Error response from daemon: Could not find the file ${match[2].replace(/\/\.$/, '')} in container ${match[1]}`
+        : `lstat ${source}: no such file or directory`
+    );
+  }
   fs.cpSync(source, resolve(to), { recursive: true });
 } else if (command === 'exec') {
   let index = 0;

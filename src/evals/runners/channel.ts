@@ -4,7 +4,9 @@
  * copy its results back. `machineRunner` builds a whole runner from a
  * function that creates machines.
  */
+import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import packageJson from '../../../package.json' with { type: 'json' };
 import { namedSecretValues, redactClientSecrets } from '../clientSecrets.js';
 import type {
@@ -34,7 +36,16 @@ export interface ShardChannelOptions {
   cancelGraceMs?: number;
   /** How often the coordinator tells the worker it's there. Default 15 s. */
   heartbeatMs?: number;
+  /**
+   * How long the coordinator keeps trying to copy back the results of a
+   * worker that ended without `done`, from when that worker should have
+   * recorded what it didn't send. 0 copies once. Default 5 min.
+   */
+  recoverMs?: number;
 }
+
+/** The first wait between recovery copies; later waits double. */
+const FIRST_RETRY_MS = 1000;
 
 /** A push-based async iterable: the worker's stdin. */
 function inputQueue() {
@@ -188,6 +199,8 @@ export async function runShardOverChannel(
   else signal.addEventListener('abort', onAbort, { once: true });
 
   let silence: NodeJS.Timeout | undefined;
+  // The worker went quiet: its channel may be gone while it's still running.
+  let silent = false;
   const fail = (reason: string) => {
     failure ??= reason;
     kill.abort();
@@ -200,13 +213,12 @@ export async function runShardOverChannel(
     clearTimeout(silence);
     // A worker that said `done` only has to exit.
     if (done) return;
-    silence = setTimeout(
-      () =>
-        fail(
-          `The worker sent nothing for ${Math.round(silenceMs / 1000)} s; its channel may be gone.`
-        ),
-      silenceMs
-    );
+    silence = setTimeout(() => {
+      silent = true;
+      fail(
+        `The worker sent nothing for ${Math.round(silenceMs / 1000)} s; its channel may be gone.`
+      );
+    }, silenceMs);
   };
 
   // The worker's side of the silence check: a lost stdin stream would
@@ -297,11 +309,40 @@ export async function runShardOverChannel(
   await readingStderr.catch(() => {});
   // The copies results asked for first, then one more for whatever is left.
   await copies.settle();
-  try {
-    await channel.get(remoteResults, shard.resultsDir);
-  } catch {
-    // Nothing more to copy, or the machine is gone: the trials are missing.
-  }
+  const before = done ? 0 : await resultFileCount(shard.resultsDir);
+  const copy = () =>
+    channel.get(remoteResults, shard.resultsDir).then(
+      () => true,
+      () => false
+    );
+  const copied = await copy();
+  // A worker that ended without `done` may still be on its machine, with
+  // results its channel never brought back: the trial in flight, and each
+  // trial it records as not sent once it stops hearing from this side
+  // (ADR 0018). Only a worker that went silent, or a channel that no longer
+  // copies, can mean that: a worker refused at `hello`, or one whose own exit
+  // ended the shard over a channel that still copies, has nothing more to
+  // write.
+  const heartbeatMs = options.heartbeatMs ?? 15_000;
+  const recoverMs = options.recoverMs ?? 300_000;
+  if (
+    !done &&
+    !outcome.cancelled &&
+    !signal.aborted &&
+    recoverMs > 0 &&
+    (silent || !copied)
+  )
+    await recoverResults(copy, signal, {
+      // The worker checks once a heartbeat for a coordinator silent longer
+      // than its silence window, and then records the trials it didn't
+      // send: by the next heartbeat they're written.
+      settleMs: silenceMs + 2 * heartbeatMs,
+      recoverMs,
+      retryMs: heartbeatMs,
+    });
+  const recovered = done
+    ? 0
+    : (await resultFileCount(shard.resultsDir)) - before;
 
   const detail = stderr.trim()
     ? ` Its last output: ${redactClientSecrets(stderr.trim(), secrets)}`
@@ -315,8 +356,56 @@ export async function runShardOverChannel(
   // After `done`, an exit forced by the grace period isn't a failure.
   else if (exitCode !== 0 && !kill.signal.aborted)
     outcome.reason = `The worker exited with code ${exitCode}.${detail}`;
+  if (outcome.reason && recovered > 0)
+    outcome.reason += ` ${recovered} more result(s) came back from its machine afterwards.`;
   outcome.ok = outcome.reason === undefined;
   return outcome;
+}
+
+/**
+ * Copies back a stopped shard's results once its worker should have
+ * written them (`settleMs`), until a copy works or `recoverMs` more has
+ * passed, waiting longer between tries up to `retryMs`. A cancelled run
+ * stops waiting. What doesn't come back is missing.
+ */
+async function recoverResults(
+  copy: () => Promise<boolean>,
+  signal: AbortSignal,
+  timing: { settleMs: number; recoverMs: number; retryMs: number }
+): Promise<void> {
+  if (!(await pause(timing.settleMs, signal))) return;
+  const deadline = Date.now() + timing.recoverMs;
+  for (let attempt = 0; ; attempt++) {
+    if (await copy()) return;
+    const wait = Math.min(
+      FIRST_RETRY_MS * 2 ** attempt,
+      timing.retryMs,
+      deadline - Date.now()
+    );
+    if (wait <= 0 || !(await pause(wait, signal))) return;
+  }
+}
+
+/** Waits `ms`; false when `signal` aborts first. */
+async function pause(ms: number, signal: AbortSignal): Promise<boolean> {
+  try {
+    await delay(ms, undefined, { signal });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The result files copied back so far: `.json` files outside artifacts. */
+async function resultFileCount(dir: string): Promise<number> {
+  const entries = await fs
+    .readdir(dir, { recursive: true })
+    .catch(() => [] as string[]);
+  return entries
+    .map(String)
+    .filter(
+      (name) => name.endsWith('.json') && !/\.artifacts([\\/]|$)/.test(name)
+    ).length;
 }
 
 /**
