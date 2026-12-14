@@ -1704,6 +1704,12 @@ export interface ResumeRunOptions extends GradeRunOptions {
   store?: string;
   /** `--allow-live-writes`, as for `runEval`: the collected trials write too. */
   allowLiveWrites?: boolean;
+  /**
+   * `--no-grade` (`false`): the run was collected with `--no-grade`, and
+   * stays ungraded, as it does without it. A run that was graded is refused,
+   * as a resume grades it as it was started.
+   */
+  grade?: false;
 }
 
 /**
@@ -1752,6 +1758,11 @@ export async function resumeRun(
           : 'Start the optimization again with mst optimize start.'
       }`
     );
+  const collectOnly = run.phases?.grade === 'skipped';
+  if (options.grade === false && !collectOnly)
+    throw new Error(
+      `Run ${run.runId} was started with grading, and --resume completes a run as it was started, so it grades the run again: drop --no-grade.`
+    );
   const trials = await readRunTrials(directory);
   const missing = trials.filter((trial) => resumeCollects(trial)).length;
   if (missing === 0) {
@@ -1796,6 +1807,7 @@ export async function resumeRun(
     run: _run,
     runner: _runner,
     runnerOptions: _runnerOptions,
+    grade: _grade,
     ...rest
   } = options;
   const replay = runReplay(
@@ -1816,7 +1828,7 @@ export async function resumeRun(
       runnerOptions,
       // A run collected with --no-grade stays ungraded: grade it with
       // `mst grade` (and its --runner) once it's complete.
-      ...(run.phases?.grade === 'skipped' ? { grade: false } : {}),
+      ...(collectOnly ? { grade: false } : {}),
     },
     { ...replay, resume: true }
   );

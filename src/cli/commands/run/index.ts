@@ -52,7 +52,10 @@ export interface RunOptions {
   grade?: boolean;
   /** `--allow-live-writes`: let writes reach servers declared `live` (ADR 0014). */
   allowLiveWrites?: boolean;
-  /** `--resume <run>`: collect a run's missing trials and grade it again. */
+  /**
+   * `--resume <run>`: collect a run's missing trials and grade it again,
+   * unless it was collected with `--no-grade`.
+   */
   resume?: string;
   /** `--results <store>`: the result store that keeps the run. */
   results?: string;
@@ -223,7 +226,8 @@ export async function run(options: RunOptions): Promise<void> {
       const value = options[key];
       return Array.isArray(value) ? value.length > 0 : value !== undefined;
     }).map(([, flag]) => flag);
-    if (options.grade === false) given.push('--no-grade');
+    // --no-grade matches a run collected with it; resumeRun reads the run
+    // and refuses it for a run that was graded.
     if (given.length)
       throw new Error(
         `--resume completes a run as it was started, so it can't take ${given.join(', ')}.`
@@ -248,6 +252,8 @@ export async function run(options: RunOptions): Promise<void> {
               ? { secretsFile: evalOptions.secretsFile }
               : {}),
             ...(evalOptions.report === false ? { report: false } : {}),
+            // Not --grade-runner's: it grades after the resume, as after a run.
+            ...(options.grade === false ? { grade: false as const } : {}),
             ...(evalOptions.runner ? { runner: evalOptions.runner } : {}),
             ...(evalOptions.runnerOptions
               ? { runnerOptions: evalOptions.runnerOptions }

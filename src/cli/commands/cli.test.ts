@@ -277,9 +277,192 @@ describe('mst CLI', () => {
         '--no-grade'
       );
       expect(result.exitCode).toBe(1);
+      // --no-grade is checked against the run itself, once it's read.
       expect(result.stderr).toContain(
-        "mst: --resume completes a run as it was started, so it can't take --case, --no-grade."
+        "mst: --resume completes a run as it was started, so it can't take --case."
       );
+    });
+
+    describe('--resume --no-grade', () => {
+      const DIST = fileURLToPath(new URL('../../../dist/', import.meta.url));
+
+      /**
+       * An eval whose `flaky` case ends in a network failure on its first
+       * trial only, on a runner whose machines are directories here and
+       * whose channel runs the built `mst`. Returns the run's directory.
+       */
+      async function partialRun(grade: boolean): Promise<string> {
+        const schema =
+          '{ safeParse: (value) => ({ success: true, data: value }) }';
+        const marker = path.join(project.baseDir, 'flaky.marker');
+        await project.write({
+          'plugin.mjs': `import { spawn } from 'node:child_process';
+            import fs from 'node:fs/promises';
+            import path from 'node:path';
+            import { machineRunner } from ${JSON.stringify(
+              new URL('evals.js', `file://${DIST}`).href
+            )};
+            const cli = ${JSON.stringify(path.join(DIST, 'cli/index.js'))};
+            const machines = ${JSON.stringify(path.join(project.baseDir, 'machines'))};
+            function channel(cwd) {
+              return {
+                exec(argv, { stdin, signal }) {
+                  const child = spawn(process.execPath, [cli, ...argv.slice(1)], { cwd });
+                  signal.addEventListener('abort', () => child.kill('SIGKILL'), { once: true });
+                  void (async () => {
+                    for await (const line of stdin) child.stdin.write(line);
+                    child.stdin.end();
+                  })();
+                  return {
+                    stdout: child.stdout,
+                    stderr: child.stderr,
+                    exit: new Promise((resolve) => child.on('close', (code) => resolve(code ?? -1))),
+                  };
+                },
+                async put(local, remote) { await fs.cp(local, remote, { recursive: true }); },
+                async get(remote, local) {
+                  await fs.mkdir(local, { recursive: true });
+                  await fs.cp(remote, local, { recursive: true }).catch(() => {});
+                },
+              };
+            }
+            export default {
+              meta: { name: 'acme-plugin', namespace: 'acme' },
+              clients: {
+                echo: {
+                  schema: ${schema},
+                  evidence: 'structured',
+                  async run(input) {
+                    if (input.prompt === 'flaky') {
+                      const failed = await fs.readFile(${JSON.stringify(marker)}).then(() => true, () => false);
+                      if (!failed) {
+                        await fs.writeFile(${JSON.stringify(marker)}, 'failed');
+                        return { finalText: '', events: [], error: 'read ECONNRESET',
+                          ending: { kind: 'infrastructure', broke: 'network', retryable: true, reason: 'read ECONNRESET' } };
+                      }
+                    }
+                    return { finalText: input.prompt + ' ok', events: [] };
+                  },
+                },
+              },
+              runners: {
+                dirs: {
+                  schema: ${schema},
+                  async open(_options, context) {
+                    return machineRunner(context, async (shard) => {
+                      const workDir = path.join(machines, String(shard.index));
+                      await fs.mkdir(workDir, { recursive: true });
+                      return {
+                        id: 'dir-' + shard.index,
+                        workDir,
+                        channel: channel(workDir),
+                        async dispose() { await fs.rm(workDir, { recursive: true, force: true }); },
+                      };
+                    });
+                  },
+                },
+              },
+            };`,
+          'cases.json': JSON.stringify({
+            name: 'cases',
+            cases: ['alpha', 'flaky'].map((id) => ({
+              id,
+              input: id,
+              assertions: { containsText: 'ok' },
+            })),
+          }),
+          'eval.json': JSON.stringify({
+            name: 'resumed',
+            plugins: ['./plugin.mjs'],
+            client: 'acme/client/echo',
+            datasets: ['./cases.json'],
+            servers: {},
+            redactStoredResponses: false,
+          }),
+        });
+        const first = await runBin(
+          'run',
+          '--config',
+          'eval.json',
+          '--runner',
+          'acme/runner/dirs',
+          ...(grade ? [] : ['--no-grade'])
+        );
+        const output = /^Output: (.+)$/m.exec(String(first.stdout))?.[1];
+        expect(output, String(first.stderr)).toBeDefined();
+        const runDir = path.resolve(project.baseDir, output!.trim());
+        expect(readRunPhases(runDir)).toEqual({
+          collect: 'complete',
+          grade: grade ? 'complete' : 'skipped',
+        });
+        return runDir;
+      }
+
+      function readRunPhases(runDir: string): unknown {
+        return (
+          JSON.parse(readFileSync(path.join(runDir, 'run.json'), 'utf8')) as {
+            phases: unknown;
+          }
+        ).phases;
+      }
+
+      function flakyEnding(runDir: string): unknown {
+        return (
+          JSON.parse(
+            readFileSync(
+              path.join(runDir, 'transcripts', 'default', 'flaky', '0.json'),
+              'utf8'
+            )
+          ) as { ending: unknown }
+        ).ending;
+      }
+
+      it('completes a run collected with --no-grade, and leaves it ungraded', async () => {
+        const runDir = await partialRun(false);
+        expect(flakyEnding(runDir)).toMatchObject({ retryable: true });
+
+        const resumed = await runBin(
+          'run',
+          '--config',
+          'eval.json',
+          '--resume',
+          path.basename(runDir),
+          '--no-grade'
+        );
+
+        expect(resumed.stderr).not.toContain('mst: ');
+        expect(resumed.exitCode).toBe(0);
+        expect(resumed.stdout).toContain('not graded');
+        expect(readRunPhases(runDir)).toEqual({
+          collect: 'complete',
+          grade: 'skipped',
+        });
+        // The flaky trial was collected again, and passed this time.
+        expect(flakyEnding(runDir)).toMatchObject({ kind: 'trial' });
+      }, 120_000);
+
+      it('refuses --no-grade for a run started with grading, and leaves it as it was', async () => {
+        const runDir = await partialRun(true);
+
+        const resumed = await runBin(
+          'run',
+          '--config',
+          'eval.json',
+          '--resume',
+          path.basename(runDir),
+          '--no-grade'
+        );
+
+        expect(resumed.exitCode).toBe(1);
+        expect(resumed.stderr).toContain(
+          `mst: Run ${path.basename(runDir)} was started with grading, and --resume completes a run as it was started, so it grades the run again: drop --no-grade.`
+        );
+        expect(readRunPhases(runDir)).toEqual({
+          collect: 'complete',
+          grade: 'complete',
+        });
+        expect(flakyEnding(runDir)).toMatchObject({ retryable: true });
+      }, 120_000);
     });
 
     it('a dry run says where the trials would run', async () => {
