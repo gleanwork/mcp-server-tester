@@ -303,6 +303,26 @@ export function readinessSetup(
 }
 
 /**
+ * `readOnly` with the reads a client saw those servers list after the check
+ * before the first trial (`ClientSessionReadiness.listedReadTools`). A
+ * server's catalog can change during a batch, so a tool it lists as a read
+ * only later is as checked as one it listed then. Only `readOnly`'s servers
+ * are kept.
+ */
+export function withListedReads(
+  readOnly: ReadOnlyTools | undefined,
+  listed: ReadOnlyTools | undefined
+): ReadOnlyTools | undefined {
+  if (!readOnly?.size || !listed?.size) return readOnly;
+  return new Map(
+    [...readOnly].map(([label, tools]) => [
+      label,
+      new Set([...tools, ...(listed.get(label) ?? [])]),
+    ])
+  );
+}
+
+/**
  * `result`, failed when its transcript calls a tool on a `read-only` server
  * that the server didn't list when MST checked it (ADR 0014). MST doesn't
  * sit between a direct server and its client, so a server that lists more

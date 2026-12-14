@@ -777,7 +777,9 @@ verifies the installed settings only when a rule changed, so a tool that comes
 and goes as the same read costs no restart. If the listing fails, that case
 isn't sent and the next case lists again. If the new rules can't be verified in
 the running app, no later case is sent. Unsent cases are retryable setup
-failures.
+failures. For a `read-only` server, the check after each case accepts a call to
+any tool these listings showed as a read, not only the tools listed before the
+first case.
 
 An HTTP server using only the image's opaque headers helper, or a tool-metadata
 proxy that can rename the underlying tools, stays on `ask`: MST cannot verify

@@ -7,6 +7,7 @@ import type { MCPConfig } from '../config/mcpConfig.js';
 import {
   batchNotReady,
   checkReadOnlyCalls,
+  withListedReads,
   checkServersReady,
   checksServersAfterPrepare,
   READINESS_RETRY_DELAYS_MS,
@@ -604,6 +605,23 @@ describe('checkReadOnlyCalls', () => {
     expect(checkReadOnlyCalls(unattributed, listed, servers)).toBe(
       unattributed
     );
+  });
+
+  it('accepts a read the client saw a read-only server list later', () => {
+    const later = new Map([
+      ['docs', new Set(['query'])],
+      ['slack', new Set(['send_message'])],
+    ]);
+    const merged = withListedReads(listed, later);
+    // Only read-only servers are checked; `slack` has a write mode.
+    expect(merged).toEqual(new Map([['docs', new Set(['search', 'query'])]]));
+    const result = calling('docs', 'query');
+    expect(checkReadOnlyCalls(result, merged, servers)).toBe(result);
+    expect(
+      checkReadOnlyCalls(calling('docs', 'save'), merged, servers).error
+    ).toMatch(/^The client called docs\.save/);
+    expect(withListedReads(listed, undefined)).toBe(listed);
+    expect(withListedReads(undefined, later)).toBeUndefined();
   });
 
   it('leaves servers with a write mode, and trials no check covered, alone', () => {

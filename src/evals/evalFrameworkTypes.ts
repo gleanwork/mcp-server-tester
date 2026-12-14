@@ -440,6 +440,13 @@ export interface ClientSessionReadiness {
    * unambiguous read, or no trial runs. A missing grant is only a warning.
    */
   requiredReadTools?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * The tools the client has since seen each server list as reads, by
+   * label, read after each trial. A server's catalog can change during a
+   * batch: the check after each trial accepts a call to one of these on a
+   * `read-only` server, as well as the tools listed before the first trial.
+   */
+  listedReadTools?: () => ReadonlyMap<string, ReadonlySet<string>>;
   /** Where MST reads the existing readiness retry setting first. */
   env?: Readonly<Record<string, string | undefined>>;
 }

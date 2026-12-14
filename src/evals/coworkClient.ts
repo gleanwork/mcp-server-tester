@@ -355,6 +355,18 @@ const failure = (error: string): ClientRunResult => ({
 
 type CoworkSession = Awaited<ReturnType<CoworkDesktop['prepare']>> | undefined;
 
+/** Each server's tools that its rules allow without a prompt. */
+function allowedReadTools(
+  policies: LinuxReadPolicies
+): Map<string, Set<string>> {
+  return new Map(
+    [...policies].map(([label, policy]) => [
+      label,
+      new Set(Object.keys(policy).filter((name) => policy[name] === 'allow')),
+    ])
+  );
+}
+
 /** Fixed desktop settings and the native trial body for an open session. */
 async function desktopAdapter(
   requests: ClientSessionOptions[],
@@ -563,16 +575,10 @@ async function desktopAdapter(
         servers: readinessServers,
         ...(session?.readPolicies
           ? {
-              requiredReadTools: new Map(
-                [...session.readPolicies].map(([label, policy]) => [
-                  label,
-                  new Set(
-                    Object.keys(policy).filter(
-                      (name) => policy[name] === 'allow'
-                    )
-                  ),
-                ])
-              ),
+              requiredReadTools: allowedReadTools(session.readPolicies),
+              // The rules as each trial's refresh left them: an `allow` is a
+              // name MST last saw listed as a read.
+              listedReadTools: () => allowedReadTools(session.readPolicies!),
             }
           : {}),
         resolve: (server) =>
