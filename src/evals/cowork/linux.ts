@@ -21,8 +21,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { CoworkDesktop } from './desktop.js';
 import {
   hasLinuxReadGrants,
+  LinuxReadPolicyError,
   linuxReadPolicies,
+  refreshLinuxReadPolicies,
   type LinuxReadPolicies,
+  type LinuxReadPolicyChanges,
+  type LinuxToolPolicy,
 } from './linuxReadPolicy.js';
 import { installedDebApp } from '../installedApp.js';
 import { ClientUnavailableError } from '../clientUnavailable.js';
@@ -1085,10 +1089,15 @@ const coworkLinuxThirdParty: CoworkDesktop = {
     // variant's settings, restart the desktop, and restore the file after.
     const owned = env.MST_DESKTOP_OWNED === '1';
     let original: string | undefined;
-    let ownedDocument: ReturnType<typeof coworkLinuxOwnedSettings> | undefined;
     let ownedText: string | undefined;
     let headerFiles: ServerHeaderFiles | undefined;
-    let readPolicies: LinuxReadPolicies | undefined;
+    let readPolicies: Map<string, LinuxToolPolicy> | undefined;
+    // Set with grants: the settings text for the current `readPolicies`,
+    // and the same servers' catalogs listed again. See `refreshReadPolicies`.
+    let ownedSettingsText: (() => string) | undefined;
+    let listReadPolicies:
+      | (() => ReturnType<typeof refreshLinuxReadPolicies>)
+      | undefined;
     const installedSettings =
       settingsFile === '/run/mst/settings/managed-settings.json'
         ? '/etc/claude-desktop/managed-settings.json'
@@ -1163,7 +1172,7 @@ const coworkLinuxThirdParty: CoworkDesktop = {
             toolMetadataProxy
           );
         }
-        ownedDocument = coworkLinuxOwnedSettings(base, {
+        const ownedOptions = {
           readPolicies,
           servers,
           plugins,
@@ -1191,8 +1200,27 @@ const coworkLinuxThirdParty: CoworkDesktop = {
                 clarifyingQuestions: evalConfig.coworkSetup.clarifyingQuestions,
               }
             : {}),
-        });
-        ownedText = `${JSON.stringify(ownedDocument, null, 2)}\n`;
+        };
+        // Rebuilt from `readPolicies` as it is now, so a refresh never
+        // depends on the document sharing its policy records.
+        const settingsText = () =>
+          `${JSON.stringify(coworkLinuxOwnedSettings(base, ownedOptions), null, 2)}\n`;
+        ownedText = settingsText();
+        if (readPolicies) {
+          const current = readPolicies;
+          const helpers = headerFiles.helpers;
+          ownedSettingsText = settingsText;
+          listReadPolicies = () =>
+            refreshLinuxReadPolicies(
+              current,
+              servers,
+              env,
+              { plugins, paths: stdioPaths },
+              base,
+              helpers,
+              toolMetadataProxy
+            );
+        }
         staged = true;
         await writeSettingsText(settingsFile, ownedText);
       }
@@ -1213,7 +1241,7 @@ const coworkLinuxThirdParty: CoworkDesktop = {
       dispose: restore,
       ...(app ? { app } : {}),
       ...(owned ? { recoverReset } : {}),
-      ...(readPolicies ? { readPolicies, revokeMissingReadTools } : {}),
+      ...(readPolicies ? { readPolicies, refreshReadPolicies } : {}),
     };
 
     async function restartWithOwnedSettings() {
@@ -1233,21 +1261,32 @@ const coworkLinuxThirdParty: CoworkDesktop = {
       ownedDesktopSettings.set(settingsFile, ownedText!);
     }
 
-    async function revokeMissingReadTools(
-      missing: ReadonlyMap<string, ReadonlySet<string>>
-    ) {
-      // The settings document shares these toolPolicy records. Keep the
-      // manual-mode defaults even when this removes the last named grant.
-      for (const [label, names] of missing) {
-        const policy = readPolicies!.get(label);
-        for (const name of names) {
-          if (policy?.[name] === 'allow') policy[name] = 'ask';
-        }
+    /**
+     * Before a trial: lists the servers again and merges what they list now
+     * into the grants (`refreshLinuxReadPolicies`). Restarts Desktop only
+     * when a rule changed, so a tool that comes and goes costs nothing.
+     * Throws `LinuxReadPolicyError`.
+     */
+    async function refreshReadPolicies(): Promise<LinuxReadPolicyChanges> {
+      const { policies, changes } = await listReadPolicies!();
+      if (!changes.allowed.length && !changes.asked.length) return changes;
+      for (const [label, policy] of policies) readPolicies!.set(label, policy);
+      // Restore must take back grants this refresh may install.
+      revokeReads ||= hasLinuxReadGrants(readPolicies);
+      try {
+        ownedText = ownedSettingsText!();
+        await writeSettingsText(settingsFile, ownedText);
+        await restartWithOwnedSettings();
+        await checkAndProbe();
+      } catch (error) {
+        // Unknown settings in the running app: no later trial may run.
+        ownedDesktopSettings.delete(settingsFile);
+        throw new LinuxReadPolicyError(
+          `Could not apply refreshed read permissions: ${error instanceof Error ? error.message : String(error)}`,
+          true
+        );
       }
-      ownedText = `${JSON.stringify(ownedDocument!, null, 2)}\n`;
-      await writeSettingsText(settingsFile, ownedText);
-      await restartWithOwnedSettings();
-      await checkAndProbe();
+      return changes;
     }
 
     async function recoverReset(error: unknown, deadlineAt: number) {

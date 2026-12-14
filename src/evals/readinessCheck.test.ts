@@ -99,7 +99,8 @@ describe('checkServersReady', () => {
 
   it.each([
     ['lookup,other', 'lookup', true],
-    ['other', 'lookup', false],
+    // A missing grant is a warning: the model can't call it.
+    ['other', 'lookup', true],
     ['lookup', 'save', false],
     ['lookup,LOOKUP', 'lookup', false],
   ] as const)(
@@ -124,34 +125,20 @@ describe('checkServersReady', () => {
     }
   );
 
-  it('revokes only missing grants and never restores them after a catalog recheck', async () => {
-    const listed = (writes: boolean) =>
-      readyStdioServer({
-        READINESS_TOOLS: 'lookup',
-        ...(writes ? { READINESS_WRITE_TOOL: '1' } : {}),
-      });
-    let restarted = false;
-    const resolve = vi.fn(() => listed(restarted));
-    const revokeMissingReadTools = vi.fn(async () => {
-      restarted = true;
-    });
+  it('warns about a missing grant and still runs the batch', async () => {
+    // Setup granted a shortcut tool the next listing dropped.
     const log = vi.fn();
     const result = await checkServersReady(
-      [{ ...listed(false), label: 'docs' }],
+      [{ ...readyStdioServer({ READINESS_TOOLS: 'lookup' }), label: 'docs' }],
       {
-        resolve,
-        requiredReadTools: new Map([['docs', new Set(['lookup', 'save'])]]),
-        revokeMissingReadTools,
+        requiredReadTools: new Map([['docs', new Set(['lookup', 'shortcut'])]]),
         log,
       }
     );
     expect(result.ready).toBe(true);
-    expect(result.servers[0]?.writeTools).toContain('save');
-    expect(resolve).toHaveBeenCalledTimes(2);
-    expect(revokeMissingReadTools).toHaveBeenCalledExactlyOnceWith(
-      new Map([['docs', new Set(['save'])]])
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      '[mst] docs no longer lists these read-permitted tools: shortcut. Continuing.'
     );
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('docs: save'));
   });
 
   it.each([
@@ -165,13 +152,10 @@ describe('checkServersReady', () => {
     ['LOOKUP', 'lookup', false, false, 'changed after its read permissions'],
     ['lookup', 'save', true, false, 'changed after its read permissions'],
     ['lookup', 'lookup', true, true, "can't see these servers' writes"],
-    ['lookup', 'lookup', false, false, 'could not verify removal'],
   ] as const)(
     'blocks the batch when a missing grant coexists with an unsafe readiness result (%s, %s, writes=%s, readOnly=%s, %s)',
     async (tools, name, writes, readOnly, reason) => {
-      const revokeMissingReadTools = vi
-        .fn()
-        .mockRejectedValue(new Error('failed to reload'));
+      const log = vi.fn();
       const result = await checkServersReady(
         [
           {
@@ -184,17 +168,16 @@ describe('checkServersReady', () => {
         ],
         {
           requiredReadTools: new Map([['docs', new Set(['missing', name])]]),
-          revokeMissingReadTools,
           ...(readOnly ? { readOnly: new Set(['docs']) } : {}),
+          log,
         }
       );
       expect(result).toMatchObject({
         ready: false,
         reason: expect.stringContaining(reason),
       });
-      expect(revokeMissingReadTools).toHaveBeenCalledTimes(
-        reason === 'could not verify removal' ? 1 : 0
-      );
+      // A batch that doesn't run doesn't also warn about the missing grant.
+      expect(log).not.toHaveBeenCalled();
     }
   );
 

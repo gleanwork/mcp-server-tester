@@ -86,7 +86,7 @@ export function readinessRetryDelaysMs(env: Env = {}): readonly number[] {
 
 export interface ReadinessCheckOptions extends Pick<
   ClientSessionReadiness,
-  'requiredReadTools' | 'revokeMissingReadTools'
+  'requiredReadTools'
 > {
   /** Where `MST_MCP_READINESS_RETRY_S` is read first: the run's environment. */
   env?: Env;
@@ -183,28 +183,28 @@ export async function checkServersReady(
         : []
     )
   );
-  // A grant belongs to the exact read seen during setup. A missing name is
-  // recoverable only if the client can revoke the grant before any trial.
-  const missing = new Map<string, Set<string>>();
+  // A grant belongs to the exact read seen during setup. A listed name that
+  // is now a write, or is ambiguous by case, stops the batch. A missing name
+  // is only a warning: the model can't call a tool the server doesn't list,
+  // and the client checks the catalog again before each trial.
+  const missing = new Map<string, string[]>();
   const stale = results.find((result) => {
     const required = options.requiredReadTools?.get(result.label);
     if (!required?.size || !isMcpServerReady(result)) return false;
-    const absent = new Set<string>();
+    const absent: string[] = [];
     for (const name of required) {
       const matches = (result.tools ?? []).filter(
         (other) => other.toLowerCase() === name.toLowerCase()
       );
-      if (matches.length === 0 && options.revokeMissingReadTools) {
-        absent.add(name);
-      } else if (
+      if (matches.length === 0) absent.push(name);
+      else if (
         matches.length !== 1 ||
         matches[0] !== name ||
         result.writeTools?.includes(name)
-      ) {
+      )
         return true;
-      }
     }
-    if (absent.size > 0) missing.set(result.label, absent);
+    if (absent.length > 0) missing.set(result.label, absent);
     return false;
   });
   // The tool names are for the check after each trial, not for results.
@@ -236,36 +236,10 @@ export async function checkServersReady(
         )}. Put each behind a connector's dry-run proxy, or accept its writes in the eval config with \`"writes": { "<label>": "unguarded" }\` (ADR 0014).`,
     };
   if (notReady.length === 0) {
-    if (missing.size > 0 && options.revokeMissingReadTools) {
-      try {
-        await options.revokeMissingReadTools(missing);
-      } catch {
-        return {
-          ready: false,
-          servers: results,
-          reason:
-            "MST could not verify removal of missing tools' read permissions; no trial was sent.",
-        };
-      }
-      for (const [label, names] of missing) {
-        logLine(options)(
-          `[mst] Revoked read permissions for missing tools on ${label}: ${[...names].join(', ')}.`
-        );
-      }
-      // A settings reload can change the catalog again. Each pass removes
-      // at least one grant and the recheck can never restore one.
-      return checkServersReady(servers, {
-        ...options,
-        requiredReadTools: new Map(
-          [...options.requiredReadTools!].map(([label, names]) => [
-            label,
-            new Set(
-              [...names].filter((name) => !missing.get(label)?.has(name))
-            ),
-          ])
-        ),
-      });
-    }
+    for (const [label, names] of missing)
+      logLine(options)(
+        `[mst] ${label} no longer lists these read-permitted tools: ${names.join(', ')}. Continuing.`
+      );
     return { ready: true, servers: results, readOnlyTools };
   }
   return {

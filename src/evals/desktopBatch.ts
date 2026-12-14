@@ -657,9 +657,6 @@ async function runSessionBatch(
           ...(target.requiredReadTools
             ? { requiredReadTools: target.requiredReadTools }
             : {}),
-          ...(target.revokeMissingReadTools
-            ? { revokeMissingReadTools: target.revokeMissingReadTools }
-            : {}),
           ...(context.readOnly
             ? { readOnly: context.readOnly(target.servers) }
             : {}),

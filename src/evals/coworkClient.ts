@@ -7,7 +7,10 @@ import type {
   ClientSessionOptions,
 } from './evalFrameworkTypes.js';
 import type { CoworkDesktop } from './cowork/desktop.js';
-import type { LinuxReadPolicies } from './cowork/linuxReadPolicy.js';
+import {
+  LinuxReadPolicyError,
+  type LinuxReadPolicies,
+} from './cowork/linuxReadPolicy.js';
 import { coworkReadinessServer } from './cowork/readinessServer.js';
 import { checksServersAfterPrepare } from './readinessCheck.js';
 import { clientSecretValues, redactClientError } from './clientSecrets.js';
@@ -572,9 +575,6 @@ async function desktopAdapter(
               ),
             }
           : {}),
-        ...(session?.revokeMissingReadTools
-          ? { revokeMissingReadTools: session.revokeMissingReadTools }
-          : {}),
         resolve: (server) =>
           coworkReadinessServer(server, env, {
             plugins,
@@ -625,6 +625,35 @@ async function desktopAdapter(
           : message;
       }
       const caseStartedAt = Date.now();
+      if (session?.refreshReadPolicies) {
+        // The catalog can change between trials: grant what it lists as
+        // reads now, before the model can call it.
+        try {
+          const { allowed, asked } = await session.refreshReadPolicies();
+          if (allowed.length || asked.length)
+            process.stderr.write(
+              `[mst:cowork] updated read permissions before case ${index + 1}${allowed.length ? `; allowed ${allowed.join(', ')}` : ''}${asked.length ? `; now ask (writes) ${asked.join(', ')}` : ''}\n`
+            );
+        } catch (error) {
+          const stops =
+            !(error instanceof LinuxReadPolicyError) || error.stopsBatch;
+          const reason = `Not submitted: MST could not refresh Cowork's read permissions before this case: ${safeError(error)}`;
+          return {
+            result: {
+              ...failure(reason),
+              ending: infrastructureEnding('setup', reason, true),
+              durationMs: Date.now() - caseStartedAt,
+              telemetry: {
+                caseExecution: {
+                  status: 'not-submitted',
+                  continuation: 'blocked',
+                },
+              },
+            },
+            continuation: stops ? 'stop' : 'continue',
+          };
+        }
+      }
       const computerUse: Record<
         'submission' | 'hitl',
         { status: string; telemetry?: CoworkDriverTelemetry }
