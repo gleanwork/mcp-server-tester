@@ -1041,10 +1041,30 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
     expect(
       child.exec.mock.calls.filter(([cmd]) => cmd === RESTART)
     ).toHaveLength(1);
+    await first.revokeMissingReadTools!(
+      new Map([['docs', new Set(['read_item'])]])
+    );
+    expect(first.readPolicies?.get('docs')).toEqual({
+      edit_item: 'ask',
+      read_item: 'ask',
+    });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({
+      autoModeEnabled: false,
+      disableBypassPermissionsMode: true,
+      mcpPersistentAlwaysAllowEnabled: false,
+      managedMcpServers: [
+        { name: 'docs', toolPolicy: { edit_item: 'ask', read_item: 'ask' } },
+      ],
+    });
+    expect(
+      child.exec.mock.calls
+        .slice(-2)
+        .map(([cmd, args]) => (cmd === RESTART ? RESTART : String(args[2])))
+    ).toEqual([RESTART, 'probe']);
     await first.dispose();
     expect(
       child.exec.mock.calls.filter(([cmd]) => cmd === RESTART)
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(await readFile(file, 'utf8')).toBe('{}');
     catalogOpen.mockResolvedValueOnce({
       listTools: async () => ({

@@ -124,6 +124,80 @@ describe('checkServersReady', () => {
     }
   );
 
+  it('revokes only missing grants and never restores them after a catalog recheck', async () => {
+    const listed = (writes: boolean) =>
+      readyStdioServer({
+        READINESS_TOOLS: 'lookup',
+        ...(writes ? { READINESS_WRITE_TOOL: '1' } : {}),
+      });
+    let restarted = false;
+    const resolve = vi.fn(() => listed(restarted));
+    const revokeMissingReadTools = vi.fn(async () => {
+      restarted = true;
+    });
+    const log = vi.fn();
+    const result = await checkServersReady(
+      [{ ...listed(false), label: 'docs' }],
+      {
+        resolve,
+        requiredReadTools: new Map([['docs', new Set(['lookup', 'save'])]]),
+        revokeMissingReadTools,
+        log,
+      }
+    );
+    expect(result.ready).toBe(true);
+    expect(result.servers[0]?.writeTools).toContain('save');
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(revokeMissingReadTools).toHaveBeenCalledExactlyOnceWith(
+      new Map([['docs', new Set(['save'])]])
+    );
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('docs: save'));
+  });
+
+  it.each([
+    [
+      'lookup,LOOKUP',
+      'lookup',
+      false,
+      false,
+      'changed after its read permissions',
+    ],
+    ['LOOKUP', 'lookup', false, false, 'changed after its read permissions'],
+    ['lookup', 'save', true, false, 'changed after its read permissions'],
+    ['lookup', 'lookup', true, true, "can't see these servers' writes"],
+    ['lookup', 'lookup', false, false, 'could not verify removal'],
+  ] as const)(
+    'blocks the batch when a missing grant coexists with an unsafe readiness result (%s, %s, writes=%s, readOnly=%s, %s)',
+    async (tools, name, writes, readOnly, reason) => {
+      const revokeMissingReadTools = vi
+        .fn()
+        .mockRejectedValue(new Error('failed to reload'));
+      const result = await checkServersReady(
+        [
+          {
+            ...readyStdioServer({
+              READINESS_TOOLS: tools,
+              ...(writes ? { READINESS_WRITE_TOOL: '1' } : {}),
+            }),
+            label: 'docs',
+          },
+        ],
+        {
+          requiredReadTools: new Map([['docs', new Set(['missing', name])]]),
+          revokeMissingReadTools,
+          ...(readOnly ? { readOnly: new Set(['docs']) } : {}),
+        }
+      );
+      expect(result).toMatchObject({
+        ready: false,
+        reason: expect.stringContaining(reason),
+      });
+      expect(revokeMissingReadTools).toHaveBeenCalledTimes(
+        reason === 'could not verify removal' ? 1 : 0
+      );
+    }
+  );
+
   it("refuses a read-only server that lists a tool that isn't read-only", async () => {
     const { sleep, delays } = fakeSleep();
     const docs = {

@@ -758,6 +758,10 @@ MCP approvals. New names have no rule and require manual approval; MST does not
 grant it. A server with no verified reads keeps `{"*": "ask"}`.
 Two concurrent calls to the same approved read need no approval clicks. The
 worker refuses an incomplete or ambiguous catalog or a conflicting image policy.
+If a granted tool disappears before the first case, MST changes only that tool's
+rule to `ask`, restarts Desktop, and checks readiness again. The grant stays
+revoked for that batch even if the tool returns. A grant that now matches a
+write or an ambiguous name still stops the batch, as does a failed revocation.
 An HTTP server using only the image's opaque headers helper, or a tool-metadata
 proxy that can rename the underlying tools, stays on `ask`: MST cannot verify
 the same identity and launch rules. Grants are per variant, not account grants.

@@ -362,6 +362,42 @@ describe('Cowork sessions', () => {
     }
   );
 
+  it.each([true, false])(
+    'only submits after missing read grants are revoked (success: %s)',
+    async (success) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+      const revokeMissingReadTools = vi.fn(async () => {
+        expect(mocks.submit).not.toHaveBeenCalled();
+        if (!success) throw new Error('failed to reload');
+      });
+      mocks.setup.mockResolvedValue({
+        readPolicies: new Map([
+          ['primary', { lookup: 'allow', missing: 'allow' }],
+        ]),
+        revokeMissingReadTools,
+        dispose: mocks.dispose,
+      });
+      mocks.readinessServer.mockImplementation(() =>
+        readyStdioServer({ READINESS_TOOLS: 'lookup' })
+      );
+      const real = await vi.importActual<typeof ReadinessCheck>(
+        './readinessCheck.js'
+      );
+      mocks.readiness.mockImplementation(real.checkServersReady);
+      const [result] = await collectClientBatch(
+        client(),
+        [requests()[0]!],
+        readOnlyContext
+      );
+      expect(revokeMissingReadTools).toHaveBeenCalledExactlyOnceWith(
+        new Map([['primary', new Set(['missing'])]])
+      );
+      expect(mocks.submit).toHaveBeenCalledTimes(success ? 1 : 0);
+      if (!success) expect(result?.error).toMatch(/could not verify removal/);
+      expect(mocks.dispose).toHaveBeenCalledOnce();
+    }
+  );
+
   it('does not use a permission name or evidence from a different task', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     mocks.setup.mockResolvedValue({

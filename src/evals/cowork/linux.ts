@@ -1085,6 +1085,7 @@ const coworkLinuxThirdParty: CoworkDesktop = {
     // variant's settings, restart the desktop, and restore the file after.
     const owned = env.MST_DESKTOP_OWNED === '1';
     let original: string | undefined;
+    let ownedDocument: ReturnType<typeof coworkLinuxOwnedSettings> | undefined;
     let ownedText: string | undefined;
     let headerFiles: ServerHeaderFiles | undefined;
     let readPolicies: LinuxReadPolicies | undefined;
@@ -1162,63 +1163,44 @@ const coworkLinuxThirdParty: CoworkDesktop = {
             toolMetadataProxy
           );
         }
-        ownedText = `${JSON.stringify(
-          coworkLinuxOwnedSettings(base, {
-            readPolicies,
-            servers,
-            plugins,
-            paths: stdioPaths,
-            approveWriteTools:
-              evalConfig.coworkSetup?.approveWriteTools === true,
-            ...(model ? { model } : {}),
-            helpers: headerFiles.helpers,
-            ...(otlpSettings ? { telemetry: otlpSettings } : {}),
-            ...(evalConfig.coworkSetup?.egressAllowedHosts
-              ? {
-                  egressAllowedHosts: evalConfig.coworkSetup.egressAllowedHosts,
-                }
-              : {}),
-            ...(evalConfig.coworkSetup?.disabledBuiltinTools
-              ? {
-                  disabledBuiltinTools:
-                    evalConfig.coworkSetup.disabledBuiltinTools,
-                }
-              : {}),
-            ...(evalConfig.coworkSetup?.toolSearch !== undefined
-              ? { toolSearch: evalConfig.coworkSetup.toolSearch }
-              : {}),
-            ...(evalConfig.coworkSetup?.clarifyingQuestions
-              ? {
-                  clarifyingQuestions:
-                    evalConfig.coworkSetup.clarifyingQuestions,
-                }
-              : {}),
-          }),
-          null,
-          2
-        )}\n`;
+        ownedDocument = coworkLinuxOwnedSettings(base, {
+          readPolicies,
+          servers,
+          plugins,
+          paths: stdioPaths,
+          approveWriteTools: evalConfig.coworkSetup?.approveWriteTools === true,
+          ...(model ? { model } : {}),
+          helpers: headerFiles.helpers,
+          ...(otlpSettings ? { telemetry: otlpSettings } : {}),
+          ...(evalConfig.coworkSetup?.egressAllowedHosts
+            ? {
+                egressAllowedHosts: evalConfig.coworkSetup.egressAllowedHosts,
+              }
+            : {}),
+          ...(evalConfig.coworkSetup?.disabledBuiltinTools
+            ? {
+                disabledBuiltinTools:
+                  evalConfig.coworkSetup.disabledBuiltinTools,
+              }
+            : {}),
+          ...(evalConfig.coworkSetup?.toolSearch !== undefined
+            ? { toolSearch: evalConfig.coworkSetup.toolSearch }
+            : {}),
+          ...(evalConfig.coworkSetup?.clarifyingQuestions
+            ? {
+                clarifyingQuestions: evalConfig.coworkSetup.clarifyingQuestions,
+              }
+            : {}),
+        });
+        ownedText = `${JSON.stringify(ownedDocument, null, 2)}\n`;
         staged = true;
         await writeSettingsText(settingsFile, ownedText);
       }
       releaseClient = await holdForAutomation(env);
       // A failed restart may already have installed the grants.
       revokeReads = hasLinuxReadGrants(readPolicies);
-      if (owned && ownedDesktopSettings.get(settingsFile) !== ownedText) {
-        ownedDesktopSettings.delete(settingsFile);
-        try {
-          await restartDesktop(env.MST_DESKTOP_RESTART!, {
-            ...process.env,
-            ...env,
-          });
-        } catch (error) {
-          // No trial was sent: each is recorded as not submitted.
-          throw new ClientUnavailableError(
-            error instanceof Error ? error.message : String(error),
-            { cause: error }
-          );
-        }
-        ownedDesktopSettings.set(settingsFile, ownedText!);
-      }
+      if (owned && ownedDesktopSettings.get(settingsFile) !== ownedText)
+        await restartWithOwnedSettings();
       await checkAndProbe();
     } catch (error) {
       // A desktop that isn't ready gets a restart next time.
@@ -1231,8 +1213,42 @@ const coworkLinuxThirdParty: CoworkDesktop = {
       dispose: restore,
       ...(app ? { app } : {}),
       ...(owned ? { recoverReset } : {}),
-      ...(readPolicies ? { readPolicies } : {}),
+      ...(readPolicies ? { readPolicies, revokeMissingReadTools } : {}),
     };
+
+    async function restartWithOwnedSettings() {
+      ownedDesktopSettings.delete(settingsFile);
+      try {
+        await restartDesktop(env.MST_DESKTOP_RESTART!, {
+          ...process.env,
+          ...env,
+        });
+      } catch (error) {
+        // No trial was sent: each is recorded as not submitted.
+        throw new ClientUnavailableError(
+          error instanceof Error ? error.message : String(error),
+          { cause: error }
+        );
+      }
+      ownedDesktopSettings.set(settingsFile, ownedText!);
+    }
+
+    async function revokeMissingReadTools(
+      missing: ReadonlyMap<string, ReadonlySet<string>>
+    ) {
+      // The settings document shares these toolPolicy records. Keep the
+      // manual-mode defaults even when this removes the last named grant.
+      for (const [label, names] of missing) {
+        const policy = readPolicies!.get(label);
+        for (const name of names) {
+          if (policy?.[name] === 'allow') policy[name] = 'ask';
+        }
+      }
+      ownedText = `${JSON.stringify(ownedDocument!, null, 2)}\n`;
+      await writeSettingsText(settingsFile, ownedText);
+      await restartWithOwnedSettings();
+      await checkAndProbe();
+    }
 
     async function recoverReset(error: unknown, deadlineAt: number) {
       if (!(error instanceof LinuxCoworkRecoverableResetError)) return false;

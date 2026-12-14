@@ -51,6 +51,10 @@ export interface CoworkDesktop {
     refreshAccount?(): Promise<void>;
     /** Exact prompt-free reads in the managed Linux worker's verified settings. */
     readPolicies?: LinuxReadPolicies;
+    /** Change missing tools' exact rules to ask and verify the running app's settings. */
+    revokeMissingReadTools?: (
+      missing: ReadonlyMap<string, ReadonlySet<string>>
+    ) => Promise<void>;
     /** A final, verified recovery for a failed reset on a desktop we own. */
     recoverReset?(error: unknown, deadlineAt: number): Promise<boolean>;
     /**

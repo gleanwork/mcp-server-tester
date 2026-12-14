@@ -572,6 +572,9 @@ async function desktopAdapter(
               ),
             }
           : {}),
+        ...(session?.revokeMissingReadTools
+          ? { revokeMissingReadTools: session.revokeMissingReadTools }
+          : {}),
         resolve: (server) =>
           coworkReadinessServer(server, env, {
             plugins,

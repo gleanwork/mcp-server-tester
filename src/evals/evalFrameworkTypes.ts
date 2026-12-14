@@ -435,8 +435,12 @@ export interface ClientSessionReadiness {
   servers: MCPConfig[];
   /** Each server as the app will launch it, including resolved stdio paths. */
   resolve?: (server: MCPConfig) => MCPConfig;
-  /** Grants already installed at app setup; readiness must still see these exact names as reads. */
+  /** Grants installed at app setup; readiness must still see them as exact, unambiguous reads. */
   requiredReadTools?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Remove these grants from the running app before readiness can pass. */
+  revokeMissingReadTools?: (
+    missing: ReadonlyMap<string, ReadonlySet<string>>
+  ) => Promise<void>;
   /** Where MST reads the existing readiness retry setting first. */
   env?: Readonly<Record<string, string | undefined>>;
 }
