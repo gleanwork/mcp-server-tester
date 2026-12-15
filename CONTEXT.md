@@ -75,7 +75,7 @@ A connector a user adds inside the client, such as one from Claude Desktop's con
 _Avoid_: native connector, built-in connector
 
 **First-party mode**:
-A `cowork` client option (`clientOptions.mode: "first-party"`) that runs trials on HTTPS connectors already connected in the signed-in Claude account, selected by MST server label, instead of servers MST configures (the default `third-party` mode). It runs locally on macOS or in a plugin-prepared Linux runtime with attached macOS source control, one trial at a time on one shard with a dedicated account. It reuses the one `caseExecution` path. Unrelated to an official MCP server.
+A `cowork` client option (`clientOptions.mode: "first-party"`) that runs trials on HTTPS connectors already connected in the signed-in Claude account, selected by MST server label, instead of servers MST configures (the default `third-party` mode). It runs locally on macOS or in a plugin-prepared Linux runtime, with its source control on an attached Mac or, in a detached run, on a runner's coordinator that holds the account ([ADR 0020](docs/adr/0020-a-detached-runs-coordinator-can-hold-the-first-party-account.md)). Each shard runs one trial at a time with a dedicated account; more than one shard needs `split=variant` ([ADR 0019](docs/adr/0019-a-run-can-collect-one-variant-at-a-time.md)). It reuses the one `caseExecution` path. Unrelated to an official MCP server.
 _Avoid_: claude-ai mode, account mode
 
 **Variant**:

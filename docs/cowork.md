@@ -296,8 +296,10 @@ detach. Omitting account runner configuration does not bypass either check.
 A runner can lift both checks only by declaring
 `coordinatorHoldsAccount(options)` true for the run's options: its coordinator
 machine is then the designated source host. It holds the account session, the
-lease and the journal, and recovery runs there, not on a worker. Without that
-runner capability, do not use detach for the Linux account path.
+lease and the journal, and recovery runs there, not on a worker. The runner
+sets `authorization.coordinatorHost` there, the only way account control runs
+on Linux ([ADR 0020](./adr/0020-a-detached-runs-coordinator-can-hold-the-first-party-account.md)).
+Without that runner capability, do not use detach for the Linux account path.
 
 #### Configure remote connectors
 

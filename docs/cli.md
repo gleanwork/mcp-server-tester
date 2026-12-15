@@ -1201,8 +1201,10 @@ A candidate is clearly better when its metric went up and a paired sign-flip tes
 
 `mst run --detach` and `mst grade --detach` run the coordinator on a machine the runner creates, so the machine you typed them on can go offline ([ADR 0007](./adr/0007-detached-runs-move-the-coordinator.md)). The coordinator runs `mst run`, then `mst run --resume` once if the run is partial, then `mst grade --runner` with `--grade-runner`, and keeps the run in the result store.
 
-The `cowork` client's first-party mode cannot detach: its account control requires an attached
-macOS source host, including when the app runs on Linux. MST refuses effective
+The `cowork` client's first-party mode detaches only on a runner whose
+coordinator holds the account ([ADR 0020](./adr/0020-a-detached-runs-coordinator-can-hold-the-first-party-account.md)):
+otherwise its account control requires an attached macOS source host,
+including when the app runs on Linux. MST refuses effective
 first-party clients in the eval config, variants and plugin shared configs
 before opening result stores, reading secrets, validating/loading datasets or
 creating a coordinator. Case-level overrides remain supported, but MST must
