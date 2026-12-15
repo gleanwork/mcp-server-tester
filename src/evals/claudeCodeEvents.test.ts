@@ -23,6 +23,19 @@ function host(name: string, input: Record<string, unknown>, output?: string) {
 }
 
 describe('claudeModelCalls', () => {
+  it('keeps the launching tool ID across blocks of a delegated request', () => {
+    const [child, root] = claudeModelCalls([
+      {
+        type: 'assistant',
+        message: { id: 'child' },
+        parent_tool_use_id: 'task',
+      },
+      { type: 'assistant', message: { id: 'child' } },
+      { type: 'assistant', message: { id: 'root' }, parent_tool_use_id: null },
+    ]);
+    expect(child!.parentToolCallId).toBe('task');
+    expect(root!.parentToolCallId).toBeUndefined();
+  });
   it("keeps each call's request ID and record IDs, from the stream and the transcript", () => {
     const streamed = claudeModelCalls([
       {

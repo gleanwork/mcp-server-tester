@@ -214,6 +214,8 @@ export interface ModelCall {
   reasoningText?: string;
   /** The `TranscriptEvent.id`s of the tool calls the model asked for. */
   toolCallIds?: string[];
+  /** The tool call that launched the subagent making this request. */
+  parentToolCallId?: string;
 }
 
 /** An attribute of a host's telemetry record. */
