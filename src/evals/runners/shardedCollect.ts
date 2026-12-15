@@ -431,6 +431,10 @@ export async function collectInRunner(
             return outcome;
           };
           let outcome = await runOnce(root, batches);
+          // A worker that started and then stopped (its machine or connection
+          // lost) leaves no result for the trials it never asked to start.
+          // A worker asks before every trial, so those weren't sent either.
+          const workerDied = !outcome.ok && hellos.has(id);
           // Trials the shard never sent run once more, on a new machine (ADR 0018).
           const unsent =
             outcome.cancelled || options.signal.aborted
@@ -446,9 +450,10 @@ export async function collectInRunner(
                       });
                       const result = results.get(id);
                       return (
-                        result !== undefined &&
                         !asked.has(id) &&
-                        isUnsentTrial(result)
+                        (result === undefined
+                          ? workerDied
+                          : isUnsentTrial(result))
                       );
                     }),
                   }))
