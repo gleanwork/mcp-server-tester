@@ -682,12 +682,14 @@ function cloudInitialEvent(
 }
 
 /**
- * A text block that is wholly app-added context. Unified Claude sends the
- * user's timezone this way before the prompt ("<system-reminder>The user's
- * timezone is UTC…</system-reminder>"); it is not what the user typed.
+ * A text block that is wholly app-added context: one or more system
+ * reminders. Unified Claude sends the user's timezone this way before the
+ * prompt ("<system-reminder>The user's timezone is UTC…</system-reminder>"),
+ * and the context of a chat linked to a computer as a block of several; it is
+ * not what the user typed.
  */
 const SYSTEM_REMINDER =
-  /^\s*<system-reminder>(?:(?!<\/system-reminder>)[\s\S])*<\/system-reminder>\s*$/;
+  /^\s*(?:<system-reminder>(?:(?!<\/system-reminder>)[\s\S])*<\/system-reminder>\s*)+$/;
 
 /**
  * The prompt Cowork sent the model: its first client-sent user message,
