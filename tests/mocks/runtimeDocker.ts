@@ -1,4 +1,5 @@
 /** Offline CLI boundary for the actual Docker runner's runtime lifecycle tests. */
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -163,7 +164,14 @@ else if (command === 'run') {
     const match = /^([^/:]+):(.*)$/.exec(value);
     return match ? inside(match[1]!, match[2]!) : value;
   };
-  await fs.cp(resolve(rest[0]!).replace(/\/\.$/, ''), resolve(rest[1]!), {
+  const source = resolve(rest[0]!).replace(/\/\.$/, '');
+  // Docker's message for a path the container doesn't have.
+  const match = /^([^/:]+):(.*)$/.exec(rest[0]!);
+  if (match && !existsSync(source))
+    fail(
+      `Error response from daemon: Could not find the file ${match[2]!.replace(/\/\.$/, '')} in container ${match[1]!}`
+    );
+  await fs.cp(source, resolve(rest[1]!), {
     recursive: true,
   });
 } else if (command === 'exec') {
