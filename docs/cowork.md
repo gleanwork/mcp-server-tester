@@ -218,7 +218,9 @@ profile's session.
 ```
 
 Set `clientOptions.env.MST_CLAUDE_AI_DEBUG_PORT` to the port (default `9222`).
-Keep the port private to the local machine. First-party mode does not install developer
+If that Chrome has no claude.ai tab left (closed by hand or by Chrome), MST
+opens `https://claude.ai/new` in it and uses that tab; the profile's sign-in
+still applies. Keep the port private to the local machine. First-party mode does not install developer
 MCP servers, marketplace plugins, or an inference gateway profile. It does not
 register new connectors or sign in to them. Authenticate each connector in the
 Claude account first.
@@ -495,7 +497,10 @@ terminal result again before it restores. A run's per-case reset does the same
 when the desktop's own release and Stop fail, so one stuck task does not end the
 batch. A transient claude.ai refusal of an account read or write (HTTP 403, 429
 or 5xx) is retried three times, over about a minute, with a page reload between
-attempts. A write claude.ai answered with a 4xx was rejected, so its outcome is
+attempts. On a first-party Linux worker, each call to the source may take up
+to 6 minutes (ending a task, 10) before the worker counts the source as lost,
+so these retries don't cost the shard its remaining trials. A write claude.ai
+answered with a 4xx was rejected, so its outcome is
 known and recovery stays automatic; only a lost response or a 5xx leaves a write
 outcome unknown.
 

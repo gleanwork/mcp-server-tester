@@ -244,9 +244,7 @@ async function devtoolsTargets(port: number): Promise<DevtoolsTarget[]> {
 
 /** Reloads the claude.ai tab, which refreshes its session and browser check. */
 async function reloadClaudePage(port: number): Promise<void> {
-  const page = (await devtoolsTargets(port)).find(
-    (t) => t.type === 'page' && t.url.startsWith('https://claude.ai/')
-  );
+  const page = (await devtoolsTargets(port)).find(isClaudePage);
   const url = loopbackSocket(page?.webSocketDebuggerUrl);
   if (!url) return;
   await devtoolsCommand(url, 'Page.reload', {}, 10_000);
@@ -462,6 +460,33 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+const isClaudePage = (target: DevtoolsTarget): boolean =>
+  target.type === 'page' && target.url.startsWith('https://claude.ai/');
+
+/**
+ * Opens claude.ai in a new tab of the Chrome on `port`, which has none: a tab
+ * closed by hand or by Chrome need not cost the run. The profile's own
+ * sign-in applies; a signed-out one is refused by claude.ai, as before.
+ */
+async function openClaudePage(
+  port: number
+): Promise<DevtoolsTarget | undefined> {
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${port}/json/new?https://claude.ai/new`,
+      { method: 'PUT', signal: AbortSignal.timeout(5_000) }
+    );
+    if (!response.ok) return undefined;
+    process.stderr.write(
+      `[mst:cowork] opened claude.ai in the Chrome on port ${port}, which had no claude.ai tab\n`
+    );
+    await new Promise((resolve) => setTimeout(resolve, pageReloadSettleMs));
+    return (await devtoolsTargets(port)).find(isClaudePage);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Evaluates the page program in the claude.ai tab of the Chrome on `port`. */
 async function inClaudePageOnce(
   port: number,
@@ -479,9 +504,7 @@ async function inClaudePageOnce(
       `No Chrome is listening on DevTools port ${port}. ${CLAUDE_AI_SIGN_IN_HELP}`
     );
   }
-  const page = targets.find(
-    (t) => t.type === 'page' && t.url.startsWith('https://claude.ai/')
-  );
+  const page = targets.find(isClaudePage) ?? (await openClaudePage(port));
   const url = page?.webSocketDebuggerUrl;
   if (!url || !/^ws:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(url))
     throw new Error(

@@ -630,6 +630,8 @@ const devtools = {
     webSocketDebuggerUrl?: string;
   }>,
   sockets: [] as string[],
+  /** claude.ai tabs MST opened. */
+  opened: 0,
 };
 
 /** Evaluates `Runtime.evaluate` expressions in a synthetic claude.ai page. */
@@ -702,8 +704,25 @@ class FakeDevtoolsSocket {
   }
 }
 
-async function chromeFetch(input: string | URL): Promise<Response> {
+async function chromeFetch(
+  input: string | URL,
+  init?: RequestInit
+): Promise<Response> {
   const url = String(input);
+  if (
+    url === `http://127.0.0.1:${PORT}/json/new?https://claude.ai/new` &&
+    init?.method === 'PUT'
+  ) {
+    if (!devtools.listening) throw new TypeError('fetch failed');
+    const page = {
+      type: 'page',
+      url: 'https://claude.ai/new',
+      webSocketDebuggerUrl: `ws://127.0.0.1:${PORT}/devtools/page/opened`,
+    };
+    devtools.targets.push(page);
+    devtools.opened += 1;
+    return new Response(JSON.stringify(page));
+  }
   if (url !== `http://127.0.0.1:${PORT}/json/list`)
     throw new TypeError(`Unexpected request from MST to ${url}`);
   if (!devtools.listening) throw new TypeError('fetch failed');
@@ -864,6 +883,7 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
     devtools.account = account;
     devtools.listening = true;
     devtools.sockets.length = 0;
+    devtools.opened = 0;
     devtools.targets = [
       { type: 'service_worker', url: 'https://claude.ai/sw.js' },
       {
@@ -1614,6 +1634,20 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
     });
     await drive(session.dispose());
     expect(account.permissions).toEqual(account.original);
+  });
+
+  it('opens claude.ai in the source Chrome when it has no claude.ai tab, once', async () => {
+    devtools.targets = [
+      { type: 'service_worker', url: 'https://claude.ai/sw.js' },
+      { type: 'page', url: 'chrome://newtab/' },
+    ];
+    const session = await prepare(adapter());
+    expect(devtools.opened).toBe(1);
+    expect(devtools.sockets.at(-1)).toBe(
+      `ws://127.0.0.1:${PORT}/devtools/page/opened`
+    );
+    await drive(session.dispose());
+    expect(devtools.opened).toBe(1);
   });
 
   it('fails with sign-in steps, without touching the account, when claude.ai cannot be read', async () => {

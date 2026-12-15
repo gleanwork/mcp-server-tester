@@ -88,15 +88,21 @@ describe('worker cloud-control domain RPC (offline Unix socket)', () => {
       let received = next();
       const settled = client.call({ method: 'settleTask' });
       await received;
-      // Past the ordinary 120 s limit, the settle call still stands.
-      await vi.advanceTimersByTimeAsync(150_000);
+      // Past the ordinary 6-minute limit, the settle call still stands.
+      await vi.advanceTimersByTimeAsync(7 * 60_000);
       held[0]!.socket.write(reply(held[0]!.request, null));
       await expect(settled).resolves.toBeNull();
       received = next();
       const restore = client.call({ method: 'restore' });
       const rejected = expect(restore).rejects.toThrow(/disconnected/);
+      let lost = false;
+      restore.catch(() => (lost = true));
       await received;
-      await vi.advanceTimersByTimeAsync(121_000);
+      // A claude.ai read that rides its retries (nearly four minutes) still
+      // stands; past six minutes the transport counts as lost.
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(lost).toBe(false);
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
       await rejected;
     } finally {
       vi.useRealTimers();
