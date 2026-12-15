@@ -220,6 +220,12 @@ if (command === 'image') {
   }
   fs.cpSync(source, resolve(to), { recursive: true });
 } else if (command === 'exec') {
+  // FAKE_DOCKER_EXEC_HANG: a command in a container never returns, as over a
+  // tunnel whose far side died but which still accepts connections.
+  if (process.env.FAKE_DOCKER_EXEC_HANG) {
+    setInterval(() => {}, 60_000);
+    await new Promise(() => {});
+  }
   let index = 0;
   let workDir = '/';
   while (rest[index]?.startsWith('-')) {

@@ -1001,6 +1001,20 @@ describe('a run in docker (a fake Docker CLI)', () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   }, 20_000);
 
+  it("gives up on a results copy whose staging commands never return, so a dead context can't hold the shard", async () => {
+    // The copy stages what changed with `docker exec` before it copies; over
+    // a dead tunnel those hang the same way, so the same bound covers them.
+    const { dir } = await fixture({ FAKE_DOCKER_EXEC_HANG: '1' });
+    const channel = containerChannel('ctx-a', 'mst-shard-1', {
+      copyTimeoutMs: 200,
+    });
+    const started = Date.now();
+    await expect(
+      channel.get('/home/mst/work/results', path.join(dir, 'results'))
+    ).rejects.toThrow(/Copying the results back failed/);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  }, 20_000);
+
   it.each([
     { keep: 'always', errorEnv: 'FAKE_DOCKER_STOP_ERROR' },
     { keep: 'never', errorEnv: 'FAKE_DOCKER_REMOVE_ERROR' },
