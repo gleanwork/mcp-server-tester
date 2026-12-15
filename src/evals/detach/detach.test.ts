@@ -740,6 +740,38 @@ describe('--detach', () => {
     }
   );
 
+  it('detaches first-party Cowork when the runner says its coordinator holds the account', async () => {
+    const f = await accountEvalConfig({
+      client: 'cowork',
+      clientOptions: { mode: 'first-party' },
+      concurrency: 1,
+    });
+    await fs.writeFile(
+      path.join(f.dir, 'cases.json'),
+      JSON.stringify({
+        name: 'cases',
+        cases: [
+          { id: 'a', input: 'a' },
+          {
+            id: 'account',
+            input: 'b',
+            clientOptions: { mode: 'first-party' },
+          },
+        ],
+      })
+    );
+    await detach({
+      ...base,
+      runnerOptions: [...base.runnerOptions, 'holdsAccount=true'],
+      configPath: f.configPath,
+      rootDir: f.dir,
+      secretsFile: f.secrets,
+    });
+    expect(detachTestState().coordinatorOptions).toMatchObject({
+      holdsAccount: 'true',
+    });
+  });
+
   describe.each([
     {
       name: 'a case selecting first-party Cowork',

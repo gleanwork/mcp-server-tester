@@ -109,10 +109,16 @@ export default {
   },
   runners: {
     remote: {
-      schema: z.object({ zone: z.string().optional() }).strict(),
+      schema: z
+        .object({
+          zone: z.string().optional(),
+          holdsAccount: z.enum(['true']).optional(),
+        })
+        .strict(),
       async open() {
         throw new Error('detach tests never open shards here');
       },
+      coordinatorHoldsAccount: (options) => options.holdsAccount === 'true',
       async coordinator(options, context) {
         const state = detachTestState();
         state.coordinatorOptions = options;

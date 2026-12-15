@@ -1201,8 +1201,10 @@ A candidate is clearly better when its metric went up and a paired sign-flip tes
 
 `mst run --detach` and `mst grade --detach` run the coordinator on a machine the runner creates, so the machine you typed them on can go offline ([ADR 0007](./adr/0007-detached-runs-move-the-coordinator.md)). The coordinator runs `mst run`, then `mst run --resume` once if the run is partial, then `mst grade --runner` with `--grade-runner`, and keeps the run in the result store.
 
-The `cowork` client's first-party mode cannot detach: its account control requires an attached
-macOS source host, including when the app runs on Linux. MST refuses effective
+The `cowork` client's first-party mode detaches only on a runner whose
+coordinator holds the account ([ADR 0020](./adr/0020-a-detached-runs-coordinator-can-hold-the-first-party-account.md)):
+otherwise its account control requires an attached macOS source host,
+including when the app runs on Linux. MST refuses effective
 first-party clients in the eval config, variants and plugin shared configs
 before opening result stores, reading secrets, validating/loading datasets or
 creating a coordinator. Case-level overrides remain supported, but MST must
@@ -1211,8 +1213,11 @@ each case's effective client and options in every variant and refuses any
 first-party `cowork` case before opening result stores, reading or forwarding
 secrets, or creating a coordinator. Omitting account runner configuration does
 not bypass either check. Both checks apply to run, resume and grade detach;
-default third-party `cowork` detach is unchanged. See
-[Cloud sessions](./cowork.md#cloud-sessions).
+default third-party `cowork` detach is unchanged. The one exception is a
+runner whose `coordinatorHoldsAccount(options)` returns true for the run's
+`--runner-option`s: its coordinator machine is then the account's source host,
+and holds the account, its lease and its journal itself, so MST skips both
+checks. See [Cloud sessions](./cowork.md#cloud-sessions).
 
 ```bash
 npx mst run --config ./eval.json --runner acme/runner/cloud-vm --runner-option shards=20 --grade-runner \

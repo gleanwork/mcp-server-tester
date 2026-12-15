@@ -58,8 +58,26 @@ interface CoworkAccountAuthority {
     attached: true;
     dedicatedAccount: true;
     designatedSourceHost: true;
+    /**
+     * The source host is a detached run's coordinator machine, which holds
+     * the account itself (`RunnerDefinition.coordinatorHoldsAccount`), not
+     * an attached Mac. It may then be Linux.
+     */
+    coordinatorHost?: true;
   };
   env?: NodeJS.ProcessEnv;
+}
+
+/** An attached Mac, or a detached run's Linux coordinator that holds the account. */
+function checkSourceHost(
+  authorization: CoworkAccountAuthority['authorization']
+): void {
+  if (process.platform === 'darwin') return;
+  if (process.platform === 'linux' && authorization.coordinatorHost === true)
+    return;
+  throw new Error(
+    "Cowork account control requires an attached macOS source host, or a detached run's Linux coordinator that holds the account."
+  );
 }
 export interface CoworkAccountControlOptions extends CoworkAccountAuthority {
   /** Actual coordinator bundle, not a worker-supplied configuration. */
@@ -177,10 +195,7 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
   /** A lost one-shard relay: release the lease now, kept if anything is held. */
   abandon(): Promise<void>;
 }> {
-  if (process.platform !== 'darwin')
-    throw new Error(
-      'Cowork account control requires an attached macOS source host.'
-    );
+  checkSourceHost(options.authorization);
   if (
     options.authorization.attached !== true ||
     options.authorization.dedicatedAccount !== true ||
@@ -735,10 +750,7 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
 export async function createCoworkAccountControl(
   options: CoworkAccountControlOptions
 ): Promise<CoworkAccountControl> {
-  if (process.platform !== 'darwin')
-    throw new Error(
-      'Cowork account control requires an attached macOS source host.'
-    );
+  checkSourceHost(options.authorization);
   if (
     options.authorization.attached !== true ||
     options.authorization.dedicatedAccount !== true ||

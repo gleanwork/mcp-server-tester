@@ -2395,6 +2395,53 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       }
     );
 
+    it('runs on Linux only for a detached run coordinator that holds the account', async () => {
+      Object.defineProperty(process, 'platform', {
+        ...platform,
+        value: 'linux',
+      });
+      const options = {
+        sourceIdentity: {
+          accountId: 'account-acme',
+          organizationId: 'org-acme',
+        },
+        env,
+      };
+      await expect(
+        drive(
+          createCoworkAccountControl({
+            ...options,
+            bundle: bundle(),
+            authorization,
+          })
+        )
+      ).rejects.toThrow('attached macOS source host');
+      await expect(
+        drive(createCoworkAccountPool({ ...options, authorization }))
+      ).rejects.toThrow('attached macOS source host');
+      await expect(stat(leasePath())).rejects.toMatchObject({ code: 'ENOENT' });
+      const control = await drive(
+        createCoworkAccountControl({
+          ...options,
+          bundle: bundle(),
+          authorization: { ...authorization, coordinatorHost: true },
+        })
+      );
+      await drive(control.close());
+      Object.defineProperty(process, 'platform', {
+        ...platform,
+        value: 'win32',
+      });
+      await expect(
+        drive(
+          createCoworkAccountPool({
+            ...options,
+            authorization: { ...authorization, coordinatorHost: true },
+          })
+        )
+      ).rejects.toThrow('attached macOS source host');
+    });
+
     it('releases an unused lease after disconnect and a failed pre-journal prepare', async () => {
       for (const prepareFirst of [false, true]) {
         const { control, call } = await controller();
