@@ -293,7 +293,11 @@ settings in every variant immediately after loading the datasets, and refuses
 first-party `cowork` cases before opening result stores, reading or forwarding
 secrets, or creating a coordinator. Both checks apply to run, resume and grade
 detach. Omitting account runner configuration does not bypass either check.
-Do not use detach or multiple shards for the Linux account path.
+A runner can lift both checks only by declaring
+`coordinatorHoldsAccount(options)` true for the run's options: its coordinator
+machine is then the designated source host. It holds the account session, the
+lease and the journal, and recovery runs there, not on a worker. Without that
+runner capability, do not use detach for the Linux account path.
 
 #### Configure remote connectors
 

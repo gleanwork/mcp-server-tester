@@ -33,7 +33,18 @@ import { settingsFor } from '../../plugins/settings.js';
 import { optionKey } from '../optionKey.js';
 
 const FIRST_PARTY_REFUSAL =
-  '--detach cannot run first-party Cowork: account control requires an attached run with one designated source host.';
+  "--detach cannot run first-party Cowork: account control requires an attached run with one designated source host, unless the runner's coordinator holds the account source itself.";
+
+/** Whether the runner's coordinator holds first-party Cowork's account source, with these options. */
+function coordinatorHoldsAccount(options: DetachOptions): boolean {
+  const resolved = resolveRunner(
+    options.runner!,
+    parseRunnerOptions(options.runnerOptions)
+  );
+  return (
+    resolved.definition.coordinatorHoldsAccount?.(resolved.options) === true
+  );
+}
 
 export interface DetachOptions {
   command: 'run' | 'grade';
@@ -92,7 +103,8 @@ async function refusal(
   if (
     variants.some((variant) =>
       isFirstPartyCowork(inheritClient(base, clientPatchOf(variant) ?? {}))
-    )
+    ) &&
+    !coordinatorHoldsAccount(options)
   )
     return FIRST_PARTY_REFUSAL;
   if (!options.results) {
@@ -136,6 +148,7 @@ export async function detach(options: DetachOptions): Promise<DetachResult> {
     rootDir,
   });
   const base = clientOf(config);
+  const holdsAccount = coordinatorHoldsAccount(options);
   for (const variant of config.variants?.length
     ? config.variants
     : [{ name: 'default' }]) {
@@ -146,7 +159,7 @@ export async function detach(options: DetachOptions): Promise<DetachResult> {
           variantClient,
           clientPatchOf(evalCase) ?? {}
         );
-        if (isFirstPartyCowork(caseClient))
+        if (isFirstPartyCowork(caseClient) && !holdsAccount)
           throw new Error(
             `${FIRST_PARTY_REFUSAL} Case "${evalCase.id}" in variant "${variant.name}" selects first-party Cowork.`
           );

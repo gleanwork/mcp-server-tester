@@ -951,6 +951,14 @@ export interface RunnerDefinition {
     context: CoordinatorContext
   ): Promise<CoordinatorMachine>;
   /**
+   * Whether, with these options, the coordinator machine holds first-party
+   * Cowork's account source itself, so `--detach` may run first-party
+   * Cowork: the runner then gives the coordinator the account and its
+   * lease and journal, and no attached machine is needed. Without it, MST
+   * refuses to detach a first-party run.
+   */
+  coordinatorHoldsAccount?(options: Record<string, unknown>): boolean;
+  /**
    * Prepares what runs need, once (`mst runner setup <runner>`): for
    * example, builds an image. Takes the same `--runner-option`s.
    */

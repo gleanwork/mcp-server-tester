@@ -1211,8 +1211,11 @@ each case's effective client and options in every variant and refuses any
 first-party `cowork` case before opening result stores, reading or forwarding
 secrets, or creating a coordinator. Omitting account runner configuration does
 not bypass either check. Both checks apply to run, resume and grade detach;
-default third-party `cowork` detach is unchanged. See
-[Cloud sessions](./cowork.md#cloud-sessions).
+default third-party `cowork` detach is unchanged. The one exception is a
+runner whose `coordinatorHoldsAccount(options)` returns true for the run's
+`--runner-option`s: its coordinator machine is then the account's source host,
+and holds the account, its lease and its journal itself, so MST skips both
+checks. See [Cloud sessions](./cowork.md#cloud-sessions).
 
 ```bash
 npx mst run --config ./eval.json --runner acme/runner/cloud-vm --runner-option shards=20 --grade-runner \
