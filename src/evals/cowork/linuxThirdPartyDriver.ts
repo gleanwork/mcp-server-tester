@@ -106,6 +106,33 @@ function controls(
   );
 }
 
+/**
+ * The new-task composer's submit control. Desktop 18 labels it Start task.
+ * Desktop 19's unified screen labels it Send message, which a session's reply
+ * composer also uses, so Send message counts only beside the New session
+ * heading of an empty task.
+ */
+function submitControls(
+  nodes: readonly LinuxUiNode[],
+  filter: Filter = {}
+): LinuxUiNode[] {
+  // A Start task that can't be pressed yet is still the one to press: never
+  // Send message beside it.
+  if (
+    controls(nodes, ['Start task'], ['button'], {
+      enabled: false,
+      showing: false,
+    }).length
+  )
+    return controls(nodes, ['Start task'], ['button'], filter);
+  const fresh = controls(nodes, ['New session'], ['heading'], {
+    enabled: false,
+  });
+  return fresh.length === 1
+    ? controls(nodes, ['Send message'], ['button'], filter)
+    : [];
+}
+
 /** Whether the first option's label (or label and description) names this control. */
 function firstOptionOwner(labels: readonly string[], name: string): boolean {
   const first = labels[0]!;
@@ -266,14 +293,13 @@ class ThirdPartyDriver {
 
   async probe(): Promise<ThirdPartyReceipt> {
     const nodes = await this.scan();
-    // A visible Start task proves the managed surface even while disabled.
-    // A selected Cowork radio alone also exists on hosted first-party UI.
-    const starts = controls(nodes, ['Start task'], ['button'], {
-      enabled: false,
-    });
+    // A visible submit control proves the managed surface even while
+    // disabled. A selected Cowork radio alone also exists on hosted
+    // first-party UI.
+    const starts = submitControls(nodes, { enabled: false });
     if (starts.length === 1) return this.receipt('ready');
     // Legacy desktops may start outside Cowork; submit selects that mode and
-    // then requires Start task before inserting any prompt.
+    // then requires the submit control before inserting any prompt.
     const radios = controls(nodes, ['Cowork'], ['radio button']);
     if (!starts.length && radios.length === 1 && !radios[0]!.selected)
       return this.receipt('ready');
@@ -337,10 +363,7 @@ class ThirdPartyDriver {
       // An uncertain submission can become visible while we're resetting.
       if (this.stopControls(nodes).length)
         throw new DriverFailure('task_not_stopped');
-      const starts = controls(nodes, ['Start task'], ['button'], {
-        enabled: false,
-        showing: false,
-      });
+      const starts = submitControls(nodes, { enabled: false, showing: false });
       const entries = controls(nodes, [COMPOSER], ['entry'], {
         enabled: false,
         showing: false,
@@ -364,7 +387,8 @@ class ThirdPartyDriver {
       else if (start || (radios.length === 1 && !radios[0]!.selected)) {
         if (!draft && !entries.length && !composerReadFailures) return ready();
         if (entry) {
-          // Start task can be disabled during navigation even with a draft.
+          // The submit control can be disabled during navigation even with
+          // a draft.
           let text: string;
           try {
             text = await this.ui.readText(entry);
@@ -399,12 +423,9 @@ class ThirdPartyDriver {
     const requested = new Set<'radio' | 'tab' | 'link'>();
     for (;;) {
       const nodes = await this.poll();
-      // Only the third-party Start task proves mode. A disabled or offscreen
-      // one counts, but a hosted selected Cowork radio does not.
-      const starts = controls(nodes, ['Start task'], ['button'], {
-        enabled: false,
-        showing: false,
-      });
+      // Only the third-party submit control proves mode. A disabled or
+      // offscreen one counts, but a hosted selected Cowork radio does not.
+      const starts = submitControls(nodes, { enabled: false, showing: false });
       if (starts.length > 1)
         throw new DriverFailure('submission_control_ambiguous');
       if (starts.length) return;
@@ -426,9 +447,9 @@ class ThirdPartyDriver {
         } else if (!tabs.length && !requested.has('link')) {
           // Desktop's November 2026 UI has no Cowork control: its mode switch
           // says Claude / Code, and the sidebar has no Cowork button. The
-          // previous case's task view (its composer has no Start task) leaves
-          // only the empty new-task link, as reset uses, to reach Cowork's
-          // composer.
+          // previous case's task view (its composer has no new-task submit
+          // control) leaves only the empty new-task link, as reset uses, to
+          // reach Cowork's composer.
           requested.add('link');
           await this.action(() => this.ui.openNewTask(''));
         }
@@ -440,13 +461,10 @@ class ThirdPartyDriver {
   async waitForEmptyComposer(): Promise<void> {
     for (;;) {
       const nodes = await this.poll();
-      const starts = controls(nodes, ['Start task'], ['button'], {
-        enabled: false,
-        showing: false,
-      });
+      const starts = submitControls(nodes, { enabled: false, showing: false });
       if (
         starts.length === 1 &&
-        !controls(nodes, ['Start task'], ['button'], { showing: false }).length
+        !submitControls(nodes, { showing: false }).length
       )
         return;
       await this.pause();
@@ -523,7 +541,7 @@ class ThirdPartyDriver {
     let revealed = false;
     for (;;) {
       const nodes = await this.poll();
-      const starts = controls(nodes, ['Start task'], ['button']);
+      const starts = submitControls(nodes);
       if (starts.length > 1)
         throw new DriverFailure('submission_control_ambiguous');
       if (starts.length) {
@@ -531,9 +549,7 @@ class ThirdPartyDriver {
         await this.action(() => this.ui.activate(starts[0]!));
         return this.receipt('submitted');
       }
-      const hidden = controls(nodes, ['Start task'], ['button'], {
-        showing: false,
-      });
+      const hidden = submitControls(nodes, { showing: false });
       if (hidden.length === 1 && !revealed) {
         revealed = true;
         await this.action(() => this.ui.reveal(hidden[0]!));

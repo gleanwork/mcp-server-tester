@@ -250,6 +250,42 @@ describe('probe and mode selection', () => {
     expect((await run(ui, 'probe')).error).toBe('cowork_not_ready');
   });
 
+  it("accepts Desktop 19's empty new session, whose submit says Send message", async () => {
+    const ui = new FakeUi();
+    ui.radios = [];
+    ui.tabs = [];
+    ui.starts = ['Send message'];
+    ui.extra = [{ name: 'New session', role: 'heading' }];
+    expect((await run(ui, 'probe')).status).toBe('ready');
+    expect(ui.actions).toEqual([]);
+    // A session's reply composer also says Send message: not a new task.
+    ui.extra = [{ name: 'OK reply', role: 'heading' }];
+    expect((await run(ui, 'probe')).error).toBe('cowork_not_ready');
+  });
+
+  it('submits with Start task when a new session also shows Send message', async () => {
+    const ui = new FakeUi();
+    ui.radios = [];
+    ui.tabs = [];
+    ui.starts = ['Start task', 'Send message'];
+    ui.extra = [{ name: 'New session', role: 'heading' }];
+    expect((await run(ui, 'probe')).status).toBe('ready');
+    const receipt = await submit(ui, 'hello');
+    expect(receipt.status).toBe('submitted');
+    expect(ui.actions).toEqual(['Start task']);
+  });
+
+  it('never presses Send message beside a Start task it cannot press yet', async () => {
+    const ui = new FakeUi();
+    ui.radios = [];
+    ui.tabs = [];
+    ui.starts = ['Start task', 'Send message'];
+    ui.extra = [{ name: 'New session', role: 'heading' }];
+    ui.hidden.add('Start task');
+    await submit(ui, 'hello', { timeout: 200 });
+    expect(ui.actions).not.toContain('Send message');
+  });
+
   it('takes a Start task below the window as proof of Cowork mode', async () => {
     // Nothing is pressed: the sidebar's Cowork button could navigate away.
     const ui = new FakeUi();
@@ -305,6 +341,22 @@ describe('submit', () => {
     expect(ui.links).toEqual(['', 'hello']);
     expect(ui.actions).toEqual(['Start task']);
     expect(receipt.action_count).toBe(3);
+  });
+
+  it("leaves Desktop 19's session view for a new session, then sends once", async () => {
+    // The previous case's session: its reply composer says Send message.
+    const ui = new FakeUi();
+    ui.radios = [];
+    ui.tabs = [];
+    ui.starts = ['Send message'];
+    ui.extra = [{ name: 'Remote work policy summary', role: 'heading' }];
+    ui.whenOpened(() => {
+      ui.extra = [{ name: 'New session', role: 'heading' }];
+    });
+    const receipt = await submit(ui, 'hello');
+    expect(receipt.status).toBe('submitted');
+    expect(ui.links).toEqual(['', 'hello']);
+    expect(ui.actions).toEqual(['Send message']);
   });
 
   it('opens the new-task link only once', async () => {
