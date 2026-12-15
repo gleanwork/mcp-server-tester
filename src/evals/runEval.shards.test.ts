@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resumeRun, runEval } from './runEval.js';
+import { resumeRun, runEval, savedRunOf } from './runEval.js';
 import { shardOf } from './runners/shardedCollect.js';
 import { resetPluginsForTests } from '../plugins/extensions.js';
 import { readyStdioServer } from '../../tests/mocks/readyServers.js';
@@ -133,15 +133,21 @@ describe('a run in a runner with shards', () => {
       logged.push(String(line));
     });
     const f = await fixture();
-    await expect(
-      f.run({ shards: '2', failClose: 'Account shutdown failed.' })
-    ).rejects.toThrow(
-      /^The runner couldn't close after collecting: Account shutdown failed\. Run \S+ was saved to .+\.$/
+    const error: unknown = await f
+      .run({ shards: '2', failClose: 'Account shutdown failed.' })
+      .then(
+        () => undefined,
+        (thrown: unknown) => thrown
+      );
+    expect(String(error)).toMatch(
+      /^Error: The runner couldn't close after collecting: Account shutdown failed\. Run \S+ was saved to .+\.$/
     );
     expect(logged).toContain(
       "[mst] the runner couldn't close: Account shutdown failed."
     );
     const [runId] = await fs.readdir(path.join(f.outputDir, 'runs'));
+    // `mst run` names it, so a detached run's coordinator goes on with it.
+    expect(savedRunOf(error)).toBe(path.join(f.outputDir, 'runs', runId!));
     const { cases } = await f.readJson<{ cases: StoredCase[] }>(
       path.join(f.outputDir, 'runs', runId!, 'results.json')
     );

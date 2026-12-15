@@ -1228,6 +1228,29 @@ function summarizeVariant(
   };
 }
 
+const SAVED_RUN = Symbol.for('mst.savedRun');
+
+/**
+ * Where a run that failed after it was saved is: its trials that came back
+ * are there (and in its result store), so `mst run` still names it, and a
+ * detached run's coordinator resumes or grades it.
+ */
+export function savedRunOf(error: unknown): string | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  const saved = (error as Record<symbol, unknown>)[SAVED_RUN];
+  return typeof saved === 'string' ? saved : undefined;
+}
+
+function markSaved<T>(error: T, outputDir: string): T {
+  if (error !== null && typeof error === 'object')
+    try {
+      Object.defineProperty(error, SAVED_RUN, { value: outputDir });
+    } catch {
+      // A frozen error still fails the run, unnamed.
+    }
+  return error;
+}
+
 export async function runEval(options: RunEvalOptions): Promise<RunEvalResult> {
   return evaluate(options);
 }
@@ -2189,7 +2212,7 @@ async function evaluate(
   const allDatasets: RunEvalResult['datasets'] = [];
   const allResults: EvalCaseResult[] = [];
   // Saved with the first trial: from then on, run.json says how far the run got.
-  let started: Promise<void> | undefined;
+  let started: Promise<boolean> | undefined;
   // Trials a runner's shards didn't bring back: the run is partial.
   let missingTrials = 0;
   const sourceVariant = variants[0] ?? { name: 'default' };
@@ -3058,7 +3081,11 @@ async function evaluate(
       allResults.length = variantStart.results;
       allDatasets.length = variantStart.datasets;
       // Its trials that finished are already saved, and stay.
-      if (variantResults.length > 0 || started) await checkpoint('failed');
+      if (
+        (variantResults.length > 0 || started) &&
+        (await checkpoint('failed'))
+      )
+        markSaved(error, outputDir);
       throw error;
     }
   } catch (error) {
@@ -3074,13 +3101,16 @@ async function evaluate(
    * Writes the run as it stands, before pairwise judging and the run's
    * comparisons: `collect: partial` while variants remain, `failed` when the
    * run stopped. The final write replaces it. Never costs the run its error.
+   * A failed run goes to the result store too, as a finished one would: its
+   * machine may not outlive it (a detached run's coordinator). Resolves
+   * whether the run was saved.
    */
-  async function checkpoint(phase: 'partial' | 'failed'): Promise<void> {
+  async function checkpoint(phase: 'partial' | 'failed'): Promise<boolean> {
     // A resume's run already says it is partial, and holds every trial
     // collected before. Saved before the stored trials are read back, the
     // run would list none of them until the resume's final write, and a
     // resume stopped before then would leave it so.
-    if (replay?.resume) return;
+    if (replay?.resume) return false;
     try {
       const summary = buildSummary(undefined);
       const stored = storedSummaryOf(summary);
@@ -3106,7 +3136,21 @@ async function evaluate(
       console.warn(
         `[mst] Couldn't save the run so far: ${error instanceof Error ? error.message : String(error)}`
       );
+      return false;
     }
+    if (phase === 'failed' && resultStore)
+      try {
+        await uploadRun(resultStore, {
+          evalName: evalConfig.name,
+          runId: executionId,
+          runDirectory: outputDir,
+        });
+      } catch (error) {
+        console.warn(
+          `[mst] Couldn't save the failed run to the result store ${resultStore.location}; it is in ${outputDir}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    return true;
   }
 
   /**
@@ -3498,8 +3542,11 @@ async function evaluate(
     );
   // Saved first, so the trials that came back outlive the runner's failure.
   if (runnerCloseFailure !== undefined)
-    throw new Error(
-      `The runner couldn't close after collecting: ${runnerCloseFailure} Run ${executionId} was saved to ${resultStore ? resultStore.location : outputDir}.`
+    throw markSaved(
+      new Error(
+        `The runner couldn't close after collecting: ${runnerCloseFailure} Run ${executionId} was saved to ${resultStore ? resultStore.location : outputDir}.`
+      ),
+      outputDir
     );
   return {
     evalConfig,

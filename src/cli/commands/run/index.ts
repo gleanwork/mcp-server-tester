@@ -19,6 +19,7 @@ import {
   gradeRun,
   resumeRun,
   runEval,
+  savedRunOf,
   type RunEvalOptions,
 } from '../../../evals/runEval.js';
 import { detach } from '../../../evals/detach/launch.js';
@@ -266,6 +267,10 @@ export async function run(options: RunOptions): Promise<void> {
               : {}),
           });
   } catch (error) {
+    // Failed after it was saved: name it, as a finished run is named, so a
+    // detached run's coordinator resumes or grades what came back.
+    const saved = savedRunOf(error);
+    if (saved) console.log(`Output: ${saved}`);
     // A validation failure says which config it is in.
     if (error instanceof z.ZodError)
       throw new Error(`${options.config}: ${describeError(error)}`, {
