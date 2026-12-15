@@ -18,7 +18,7 @@ export interface LinuxUi {
   readText(node: LinuxUiNode): Promise<string>;
   activate(node: LinuxUiNode): Promise<void>;
   reveal(node: LinuxUiNode): Promise<void>;
-  /** The prompt, entered once in the specified entry. The driver verifies the result. */
+  /** One paste of `text` into the entry. The driver verifies the result. */
   paste(node: LinuxUiNode, text: string): Promise<void>;
   /**
    * Open a new task the way the app's own New does: claude.ai's new-conversation
@@ -41,6 +41,63 @@ export { DesktopUiError as LinuxUiError };
 /** Claude Desktop's accessible application names, compared case-insensitively. */
 export function isClaude(name: string): boolean {
   return ['claude', 'claude-desktop'].includes(name.toLowerCase());
+}
+
+/**
+ * Claude turns one large paste into a "Pasted text" attachment, which the
+ * model gets as a file instead of the prompt. A paste of 1,037 characters on
+ * 10 lines stayed text; one of 4,619 on 40 lines did not.
+ */
+const PASTE_PIECE_CHARS = 1_000;
+const PASTE_PIECE_LINE_BREAKS = 9;
+
+/**
+ * How long a driver waits for a piece that leaves the rendered tail as it was
+ * (only whitespace, or text that repeats) before the next paste replaces the
+ * clipboard: the composer can't show that it landed.
+ */
+export const PASTE_SETTLE_MS = 1_000;
+
+/**
+ * The prompt as pastes that each stay text: at most 1,000 characters and 9
+ * line breaks, ending after a line break when it has one. Joined, they are
+ * the prompt; a prompt that fits is one piece.
+ */
+export function pastePieces(text: string): string[] {
+  const chars = [...text];
+  const pieces: string[] = [];
+  for (let start = 0; start < chars.length; ) {
+    let end = Math.min(start + PASTE_PIECE_CHARS, chars.length);
+    let breaks = 0;
+    let cut = -1;
+    let more = end < chars.length;
+    for (let i = start; i < end; i += 1) {
+      if (chars[i] !== '\n') continue;
+      if (breaks === PASTE_PIECE_LINE_BREAKS) {
+        more = true;
+        break;
+      }
+      breaks += 1;
+      cut = i + 1;
+    }
+    // More of the prompt follows: end after the last line break kept.
+    if (more && cut > 0) end = cut;
+    pieces.push(chars.slice(start, end).join(''));
+    start = end;
+  }
+  return pieces;
+}
+
+/** A paste Claude took as a "Pasted text" attachment instead of text. */
+export function hasPastedTextAttachment(
+  nodes: readonly LinuxUiNode[]
+): boolean {
+  return nodes.some(
+    (node) =>
+      node.visible &&
+      node.role === 'button' &&
+      node.name.startsWith('Pasted text')
+  );
 }
 
 /** Claude Desktop over any transport of the desktop interface. */

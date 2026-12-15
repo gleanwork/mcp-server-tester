@@ -10,7 +10,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runFirstPartyLinux } from './linuxFirstPartyDriver.js';
-import { LinuxUiError, type LinuxUi, type LinuxUiNode } from './linuxUi.js';
+import {
+  LinuxUiError,
+  PASTE_SETTLE_MS,
+  type LinuxUi,
+  type LinuxUiNode,
+} from './linuxUi.js';
 
 function node(
   id: string,
@@ -29,6 +34,9 @@ function node(
     ...extra,
   };
 }
+
+/** The chip Claude shows for a paste it took as an attachment. */
+const PASTED_TEXT = 'Pasted text, Pasted, 40 lines';
 
 /** A stateful native UI seam, not a mock of the workflow's private predicates. */
 class AccountUi implements LinuxUi {
@@ -128,7 +136,7 @@ class AccountUi implements LinuxUi {
   }
   async paste(_entry: LinuxUiNode, text: string): Promise<void> {
     this.actions.push('paste');
-    this.prompt = text;
+    this.prompt += text;
     this.afterPaste?.();
   }
   close(): void {
@@ -259,7 +267,7 @@ describe('first-party Linux workflow', () => {
     expect(ui.actions).toEqual([]);
   });
 
-  it.each(['chat', 'draft'])(
+  it.each(['chat', 'draft', 'attachment'])(
     'never pastes into %s after navigation fails to clear it',
     async (kind) => {
       const ui = new AccountUi();
@@ -267,6 +275,8 @@ describe('first-party Linux workflow', () => {
         ui.cowork.selected = false;
         ui.chat.selected = true;
         ui.stuck = true;
+      } else if (kind === 'attachment') {
+        ui.extra.push(node('chip', PASTED_TEXT, 'button'));
       } else {
         ui.prompt = 'existing draft';
         ui.keepDraft = true;
@@ -504,6 +514,50 @@ describe('first-party Linux workflow', () => {
       'unique tail 中文 https://example.com/a/b\n\n/Writing Style';
     expect(await submit(ui, prompt)).toMatchObject({ status: 'submitted' });
     expect(ui.prompt).toBe(prompt);
+  });
+
+  it('pastes a long prompt a piece at a time, each once the last is in the composer', async () => {
+    const ui = new AccountUi();
+    const pastes: number[] = [];
+    ui.afterPaste = () => pastes.push(Date.now());
+    ui.rendered = (text) => (Date.now() - pastes.at(-1)! < 300 ? '' : text);
+    const prompt = `${'a line of a long prompt\n'.repeat(40)}end`;
+    expect(await submit(ui, prompt)).toMatchObject({
+      status: 'submitted',
+      action_count: 5,
+    });
+    expect(ui.prompt).toBe(prompt);
+    // 40 line breaks, at most 9 a paste; one action.
+    expect(pastes).toHaveLength(5);
+    expect(pastes.slice(1).every((at, i) => at - pastes[i]! >= 300)).toBe(true);
+  });
+
+  it("lets a piece the composer can't show settle before the next paste", async () => {
+    const ui = new AccountUi();
+    const pastes: number[] = [];
+    ui.afterPaste = () => pastes.push(Date.now());
+    // Rendering collapses whitespace, so a piece of it changes nothing shown.
+    ui.rendered = (text) => text.replace(/\s+/g, ' ');
+    // Nine bare line breaks are a piece of their own.
+    const prompt = `start${'\n'.repeat(19)}end`;
+    expect(await submit(ui, prompt)).toMatchObject({ status: 'submitted' });
+    expect(pastes).toHaveLength(3);
+    expect(pastes[1]! - pastes[0]!).toBeLessThan(PASTE_SETTLE_MS);
+    expect(pastes[2]! - pastes[1]!).toBeGreaterThanOrEqual(PASTE_SETTLE_MS);
+  });
+
+  it('stops when Claude takes a paste as an attachment', async () => {
+    const ui = new AccountUi();
+    ui.afterPaste = () => {
+      ui.prompt = '';
+      ui.extra = [node('chip', PASTED_TEXT, 'button')];
+    };
+    expect(await submit(ui)).toMatchObject({
+      status: 'failed',
+      error: 'prompt_became_attachment',
+    });
+    expect(ui.actions.filter((action) => action === 'paste')).toHaveLength(1);
+    expect(ui.actions).not.toContain('Start task');
   });
 
   it('waits for asynchronous rendered text without pasting again', async () => {

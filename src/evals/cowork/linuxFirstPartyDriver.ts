@@ -8,6 +8,9 @@ import {
   type LinuxDriverReceipt,
   type LinuxUi,
   type LinuxUiNode,
+  PASTE_SETTLE_MS,
+  hasPastedTextAttachment,
+  pastePieces,
 } from './linuxUi.js';
 
 const COMPOSER = 'Write your prompt to Claude';
@@ -281,7 +284,8 @@ class FirstPartyDriver {
     const entry = entries[0]!;
     if (
       empty &&
-      (await this.bounded(() => this.ui.readText(entry), until, code)).trim()
+      (hasPastedTextAttachment(nodes) ||
+        (await this.bounded(() => this.ui.readText(entry), until, code)).trim())
     ) {
       throw new DriverFailure('composer_not_empty');
     }
@@ -440,27 +444,53 @@ class FirstPartyDriver {
       throw new DriverFailure('model_selection_not_confirmed');
     if (target !== undefined && before.model !== target)
       throw new DriverFailure('model_changed_before_submit');
-    await this.action(() => this.ui.paste(before.entry, prompt));
-    const tail = normalized(prompt).slice(-200);
-    // AT-SPI can omit the start of long rendered drafts. Session binding checks
-    // the complete submitted prompt; this guard checks the same tail as the
-    // managed driver (linuxThirdPartyDriver.ts).
-    await this.poll(30_000, 'prompt_not_pasted', async (snapshot, until) => {
-      const surface = await this.surface(
-        snapshot,
-        false,
-        until,
-        'prompt_not_pasted'
-      );
-      if (surface.model !== before.model)
-        throw new DriverFailure('model_changed_before_submit');
-      const text = await this.bounded(
-        () => this.ui.readText(surface.entry),
-        until,
-        'prompt_not_pasted'
-      );
-      return normalized(text).endsWith(tail) ? true : null;
+    // One action: a paste per piece, each in the composer before the next
+    // replaces the clipboard. AT-SPI can omit the start of long rendered
+    // drafts. Session binding checks the complete submitted prompt; this guard
+    // checks the same tail as the managed driver (linuxThirdPartyDriver.ts).
+    await this.action(async () => {
+      let entry = before.entry;
+      let entered = '';
+      for (const piece of pastePieces(prompt)) {
+        const tail = normalized(entered + piece).slice(-200);
+        // A piece that leaves the tail as it was (only whitespace, or text
+        // that repeats) lands when the composer's text changes, or settles.
+        const unshown = tail === normalized(entered).slice(-200);
+        const shown = unshown
+          ? await this.bounded(() => this.ui.readText(entry))
+          : '';
+        await this.ui.paste(entry, piece);
+        const pasted = Date.now();
+        entered += piece;
+        const settled = (text: string) =>
+          !unshown || text !== shown || Date.now() - pasted >= PASTE_SETTLE_MS;
+        entry = await this.poll(
+          30_000,
+          'prompt_not_pasted',
+          async (snapshot, until) => {
+            if (hasPastedTextAttachment(snapshot))
+              throw new DriverFailure('prompt_became_attachment');
+            const surface = await this.surface(
+              snapshot,
+              false,
+              until,
+              'prompt_not_pasted'
+            );
+            if (surface.model !== before.model)
+              throw new DriverFailure('model_changed_before_submit');
+            const text = await this.bounded(
+              () => this.ui.readText(surface.entry),
+              until,
+              'prompt_not_pasted'
+            );
+            return normalized(text).endsWith(tail) && settled(text)
+              ? surface.entry
+              : null;
+          }
+        );
+      }
     });
+    const tail = normalized(prompt).slice(-200);
     let revealed = false;
     await this.poll(
       10_000,

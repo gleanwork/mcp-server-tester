@@ -680,6 +680,11 @@ What differs when it runs:
 - Text goes in by paste: `agent-desktop` puts the prompt on the clipboard,
   focuses the composer and sends one Ctrl+V. Claude Desktop's composer ignores
   a value set over AT-SPI. The driver reads the draft back as before.
+- Claude turns one large paste into a "Pasted text" attachment, which the model
+  gets as a file instead of the prompt. A prompt over 1,000 characters or 9 line
+  breaks therefore goes in as several pastes, each read back in the composer
+  before the next. An attachment fails the trial with
+  `prompt_became_attachment`, and a leftover one counts as a draft.
 - A snapshot takes about half a second, against tens of milliseconds for
   MST's own client.
 - Each receipt's `telemetry.automation` is `"agent-desktop"`. A receipt on the
@@ -788,8 +793,8 @@ MST does not select an application binary or sandbox policy. The prompt is prese
 unchanged, and the opener runs without a shell and with a bounded deadline. Claude
 keeps only the first 14,336 characters of a deep link's prompt, so a longer one
 goes another way: an empty new-task link, then the prompt pasted into the composer (`xclip`
-holds it on the clipboard; AT-SPI presses Ctrl+V), checked against the composer's
-text before `Start task`. A bound session whose stored prompt is only the
+holds it on the clipboard; AT-SPI presses Ctrl+V) in pieces that stay text, as
+above, checked against the composer's text before `Start task`. A bound session whose stored prompt is only the
 prompt's beginning fails as an infrastructure failure (`failureKind: "input"`):
 its answer says nothing about the case. There is no keyboard fallback or retry after an
 uncertain action. The shared native collector still requires a new exact-prompt
