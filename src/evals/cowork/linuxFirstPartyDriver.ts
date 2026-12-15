@@ -13,8 +13,14 @@ import {
   pastePieces,
 } from './linuxUi.js';
 import { questionAction, questionCard } from './linuxQuestionCard.js';
+import {
+  COMPOSER,
+  SEND_MESSAGE,
+  START_TASK,
+  STOP_LABELS,
+  SUBMIT_LABELS,
+} from './claudeDesktopUi.js';
 
-const COMPOSER = 'Write your prompt to Claude';
 const HEADER =
   /^Model: ((?:Opus|Sonnet|Haiku) [0-9]+\.[0-9]+)(?: (?:Low|Medium|High|Max))?$/;
 const OPTION = /^((?:Opus|Sonnet|Haiku) [0-9]+\.[0-9]+)(?=$| )/;
@@ -58,8 +64,7 @@ const UNSAFE_QUESTION = [
   ...PERSISTENT,
   ...WRITE_CARDS,
   'Allow once',
-  'Start task',
-  'Send message',
+  ...SUBMIT_LABELS,
   'Connect',
   'Approve',
   'Accept',
@@ -72,7 +77,9 @@ const UNSAFE_QUESTION = [
  * never activates them, so the window-wide denylist scan passes over them;
  * a question option with one of these labels is still refused.
  */
-const COMPOSER_CONTROLS = new Set(['send message', 'stop response']);
+const COMPOSER_CONTROLS = new Set(
+  [SEND_MESSAGE, ...STOP_LABELS].map((name) => name.toLowerCase())
+);
 /**
  * Claude Desktop's update notice ("Update available v5.11492.5"). It is app
  * chrome, never an approval card, whose write action is named `Update` alone.
@@ -172,7 +179,7 @@ interface Surface {
    * The composer's one native submit control: unified Claude sends a message;
    * the classic Cowork screen starts a task.
    */
-  submit: 'Send message' | 'Start task';
+  submit: typeof SEND_MESSAGE | typeof START_TASK;
 }
 
 class FirstPartyDriver {
@@ -287,7 +294,7 @@ class FirstPartyDriver {
     const model =
       headers.length === 1 ? HEADER.exec(label(headers[0]!))?.[1] : undefined;
     if (!model) throw new DriverFailure('model_control_missing_or_ambiguous');
-    if (controls(nodes, ['Stop response', 'Stop task']).length)
+    if (controls(nodes, STOP_LABELS).length)
       throw new DriverFailure('first_party_task_running');
     const entry = entries[0]!;
     if (
@@ -301,7 +308,7 @@ class FirstPartyDriver {
       entry,
       header: headers[0]!,
       model,
-      submit: unified ? 'Send message' : 'Start task',
+      submit: unified ? SEND_MESSAGE : START_TASK,
     };
   }
 
@@ -360,7 +367,7 @@ class FirstPartyDriver {
 
   async reset(): Promise<LinuxDriverReceipt> {
     const nodes = await this.bounded(() => this.ui.snapshot());
-    if (controls(nodes, ['Stop response', 'Stop task']).length)
+    if (controls(nodes, STOP_LABELS).length)
       throw new DriverFailure('first_party_task_running');
     await this.openTask();
     return this.receipt('ready');
@@ -401,7 +408,7 @@ class FirstPartyDriver {
       }
       // Stop hides behind an open question: wait for a way to release it.
       if (card) return null;
-      const stops = controls(nodes, ['Stop response', 'Stop task']);
+      const stops = controls(nodes, STOP_LABELS);
       if (stops.length > 1) throw new DriverFailure('stop_control_ambiguous');
       if (stops.length === 1) {
         if (stopped) return null;
@@ -578,8 +585,7 @@ class FirstPartyDriver {
     for (;;) {
       try {
         const nodes = await this.bounded(() => this.ui.snapshot());
-        if (controls(nodes, ['Stop response', 'Stop task']).length)
-          return undefined;
+        if (controls(nodes, STOP_LABELS).length) return undefined;
         const entries = controls(nodes, [COMPOSER], ['entry']);
         if (entries.length !== 1) return undefined;
         entry = entries[0]!;

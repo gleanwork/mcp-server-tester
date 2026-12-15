@@ -34,11 +34,10 @@
  */
 import { setTimeout as delay } from 'node:timers/promises';
 import { percentEncodeUtf8 } from '../urlComponent.js';
+import { COMPOSER, GATEWAY_NOTICE, newTaskSubmit } from './claudeDesktopUi.js';
 import type { LinuxUiNode } from './linuxUi.js';
 
-/** The gateway notice's text: "custom inference gateway", or "custom gateway" in newer Claude releases. */
-const GATEWAY_NOTICE = /custom (inference )?gateway/;
-const PROMPT = 'write your prompt';
+const PROMPT = COMPOSER.toLowerCase();
 /**
  * How long Cowork's prompt must stay up, with no gateway notice, before it
  * counts. A signed-out launch shows the new-task screen for under a second
@@ -89,19 +88,9 @@ function button(
   return nodes.find((node) => node.role === 'button' && text(node) === name);
 }
 
-/**
- * The new-task composer's submit button: Start task on Desktop 18, Send
- * message on Desktop 19's unified screen. A session's reply composer also
- * says Send message, so that counts only beside the New session heading.
- */
+/** The new-task composer's submit button, pressable or not yet. */
 function submitButton(nodes: readonly LinuxUiNode[]): LinuxUiNode | undefined {
-  const start = button(nodes, 'Start task');
-  if (start) return start;
-  // One New session heading, as the third-party driver requires.
-  const fresh = nodes.filter(
-    (node) => node.role === 'heading' && text(node) === 'New session'
-  );
-  return fresh.length === 1 ? button(nodes, 'Send message') : undefined;
+  return newTaskSubmit(nodes, { enabled: false, showing: false })[0];
 }
 
 function hasNotice(nodes: readonly LinuxUiNode[]): boolean {
