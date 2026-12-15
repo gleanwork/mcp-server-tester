@@ -122,6 +122,38 @@ function judgePids(result: Awaited<ReturnType<typeof gradeRun>>): Set<string> {
 }
 
 describe('mst grade --runner (ADR 0005)', () => {
+  it("grades a first-party Cowork eval's run in a runner: grading runs no client", async () => {
+    // A detached first-party run grades in its runner (--grade-runner); the
+    // client's limits on where it runs held when it collected.
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const f = await fixture();
+    const config = await f.readJson<Record<string, unknown>>(f.base.configPath);
+    await fs.writeFile(
+      f.base.configPath,
+      JSON.stringify({
+        ...config,
+        client: 'cowork',
+        clientOptions: { mode: 'first-party' },
+      })
+    );
+    const graded = await gradeRun({
+      ...f.base,
+      run: f.runId,
+      secretsFile: f.secretsFile,
+      runner: 'fork/runner/children',
+      runnerOptions: { shards: '2' },
+    });
+    expect(decisions(graded).trials).toHaveLength(8);
+    // Collecting in that runner is still refused.
+    await expect(
+      runEval({
+        ...f.base,
+        runner: 'fork/runner/children',
+        runnerOptions: { shards: '1' },
+      })
+    ).rejects.toThrow('first-party mode requires the local runner on macOS');
+  }, 90_000);
+
   it("parses the run's results.json once for every shard's bundle, not once per shard", async () => {
     // It can be hundreds of MB: 20 shards parsing it at once ran a
     // coordinator out of memory.
