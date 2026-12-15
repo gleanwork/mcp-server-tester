@@ -109,12 +109,15 @@ describe('client, model and clientOptions', () => {
       trials: 3,
     });
     const own = resolveConfigExtends(
-      { ...base, clientOptions: { timeout: 5 } },
+      { ...base, client: 'acme/client/echo', clientOptions: { timeout: 5 } },
       ['acme']
     );
-    // The eval config's options don't land on the shared config's client.
-    expect(own.client).toBeUndefined();
+    // The eval config's options replace the shared config's, never merge.
     expect(own.clientOptions).toEqual({ timeout: 5 });
     expect(own.trials).toBe(3);
+    // Options alone would run the default client instead, so they're refused.
+    expect(() =>
+      resolveConfigExtends({ ...base, clientOptions: { timeout: 5 } }, ['acme'])
+    ).toThrow('Set "client" too, for example "client": "acme/client/echo".');
   });
 });
