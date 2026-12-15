@@ -508,7 +508,9 @@ export async function collectInRunner(
     } catch (error) {
       // A runner that can't release its machines or accounts must not cost
       // the run the trials that came back: the run fails after it's saved.
-      closeFailure = error instanceof Error ? error.message : String(error);
+      closeFailure =
+        (error instanceof Error ? error.message : String(error)) ||
+        'it gave no reason.';
       log(`the runner couldn't close: ${closeFailure}`);
     }
   }
@@ -532,7 +534,7 @@ export async function collectInRunner(
       };
     },
     missing,
-    ...(closeFailure ? { closeFailure } : {}),
+    ...(closeFailure !== undefined ? { closeFailure } : {}),
     outcomes: ran.flatMap(({ round, index }) => {
       const outcome = outcomes.get(shardKey(round, index));
       return outcome ? [outcome] : [];

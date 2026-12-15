@@ -3497,7 +3497,7 @@ async function evaluate(
       evalConfig.name
     );
   // Saved first, so the trials that came back outlive the runner's failure.
-  if (runnerCloseFailure)
+  if (runnerCloseFailure !== undefined)
     throw new Error(
       `The runner couldn't close after collecting: ${runnerCloseFailure} Run ${executionId} was saved to ${resultStore ? resultStore.location : outputDir}.`
     );

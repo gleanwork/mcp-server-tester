@@ -149,6 +149,14 @@ describe('a run in a runner with shards', () => {
     expect(cases.every((stored) => stored.pass)).toBe(true);
   }, 60_000);
 
+  it('fails the run when the runner closes with an empty error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const f = await fixture();
+    await expect(f.run({ shards: '1', failClose: '' })).rejects.toThrow(
+      /^The runner couldn't close after collecting: it gave no reason\. Run /
+    );
+  }, 60_000);
+
   it("marks a lost shard's trials missing, not failed, and leaves the run partial", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const f = await fixture();
