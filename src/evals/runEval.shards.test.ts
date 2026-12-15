@@ -127,6 +127,28 @@ describe('a run in a runner with shards', () => {
     expect(transcripts).toHaveLength(8);
   }, 60_000);
 
+  it("saves the run's trials before failing when the runner can't close", async () => {
+    const logged: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    const f = await fixture();
+    await expect(
+      f.run({ shards: '2', failClose: 'Account shutdown failed.' })
+    ).rejects.toThrow(
+      /^The runner couldn't close after collecting: Account shutdown failed\. Run \S+ was saved to .+\.$/
+    );
+    expect(logged).toContain(
+      "[mst] the runner couldn't close: Account shutdown failed."
+    );
+    const [runId] = await fs.readdir(path.join(f.outputDir, 'runs'));
+    const { cases } = await f.readJson<{ cases: StoredCase[] }>(
+      path.join(f.outputDir, 'runs', runId!, 'results.json')
+    );
+    expect(cases).toHaveLength(CASES.length * 2);
+    expect(cases.every((stored) => stored.pass)).toBe(true);
+  }, 60_000);
+
   it("marks a lost shard's trials missing, not failed, and leaves the run partial", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const f = await fixture();

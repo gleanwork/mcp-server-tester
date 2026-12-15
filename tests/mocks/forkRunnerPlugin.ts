@@ -2,8 +2,9 @@
  * The fork runner as a plugin, `fork/runner/children`, for runs through
  * `runEval` and the CLI. `--runner-option fail=<n>` loses shard n's machine;
  * `throw=<n>` makes `runShard` reject for shard n, as a runner that
- * breaks its contract does; `workerEnv=<JSON object>` sets variables in the
- * workers' environment only.
+ * breaks its contract does; `failClose=<message>` makes `close` reject, as a
+ * runner that can't verify its cleanup does; `workerEnv=<JSON object>` sets
+ * variables in the workers' environment only.
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -20,6 +21,7 @@ export default {
         .object({
           fail: z.coerce.number().optional(),
           throw: z.coerce.number().optional(),
+          failClose: z.string().optional(),
           workerEnv: z.string().optional(),
         })
         .strict(),
@@ -53,6 +55,8 @@ export default {
           async close() {
             await runner.close();
             await fs.rm(root, { recursive: true, force: true });
+            if (typeof options.failClose === 'string')
+              throw new Error(options.failClose);
           },
         };
       },

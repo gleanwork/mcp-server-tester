@@ -2041,6 +2041,8 @@ async function evaluate(
       : connectorDeclarations(connectors, variant);
   // What each shard ran on, for run.json.
   let shardRecords: ShardRecord[] | undefined;
+  // Why the runner couldn't close after collecting: the run fails once saved.
+  let runnerCloseFailure: string | undefined;
   // What each variant's servers served, with `recordServedTools`: listed
   // here, or kept from the run a resume or regrade continues.
   const servedTools = new Map<string, ListedServerTools[]>();
@@ -2621,6 +2623,7 @@ async function evaluate(
             `[mst] ${result.missing.length} trials are missing: the run is partial.`
           );
         shardRecords = result.shards;
+        runnerCloseFailure = result.closeFailure;
         return result;
       } finally {
         process.off('SIGINT', onInterrupt);
@@ -3492,6 +3495,11 @@ async function evaluate(
     await recordInHistory(
       storeHistoryLocation(resultStore, evalConfig.name),
       evalConfig.name
+    );
+  // Saved first, so the trials that came back outlive the runner's failure.
+  if (runnerCloseFailure)
+    throw new Error(
+      `The runner couldn't close after collecting: ${runnerCloseFailure} Run ${executionId} was saved to ${resultStore ? resultStore.location : outputDir}.`
     );
   return {
     evalConfig,

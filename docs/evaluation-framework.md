@@ -185,6 +185,8 @@ export default plugin;
 
   A shard can run twice. When its first run ends with trials its client never received (the desktop wasn't available, or a reset failed and the rest were blocked), MST runs a shard with only those trials once more, with the same `index` and `attempt: 2` ([ADR 0018](./adr/0018-a-shard-runs-again-for-the-trials-it-never-sent.md)). A runner that names machines after `shard.index`, as above, should name the second one differently, and should free anything the first machine holds on its host before `dispose` returns.
 
+  A runner's `close` may reject when it can't verify its cleanup (a machine or an account it couldn't release). The run still saves the trials that came back, to its output directory and result store, then fails with `The runner couldn't close after collecting: <reason> Run <id> was saved to <where>.`
+
   With `--runner-option split=variant`, MST calls `runShard` once per shard and round: each round is one variant with one set of settings, and every shard of a round ends before the next round's start. `context.split` is `'variant'` and each shard has `round: { index, count }` ([ADR 0019](./adr/0019-a-run-can-collect-one-variant-at-a-time.md)). Name each round's machines differently too.
 
   A runner whose machines are Docker hosts, such as cloud VMs, can leave the containers to the built-in `docker` runner, `dockerRunner` (from `./evals`):
