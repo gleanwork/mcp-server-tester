@@ -250,6 +250,60 @@ describe('a run that meets failures', () => {
     expect(run.phases).toEqual({ collect: 'failed', grade: 'partial' });
   });
 
+  it('keeps a failed run, and names it, when its result store refuses it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let batches = 0;
+    const f = await fixture(async (requests) => {
+      batches += 1;
+      if (batches === 2) throw new Error('invalid client option: model');
+      return requests.map(ok);
+    });
+    // A file where the store's directory would go: every upload fails.
+    const blocker = path.join(f.outputDir, '..', 'blocker');
+    await fs.writeFile(blocker, '');
+    const error: unknown = await f
+      .run({ results: `file:${path.join(blocker, 'runs')}` })
+      .then(
+        () => undefined,
+        (thrown: unknown) => thrown
+      );
+    expect(String(error)).toContain('invalid client option: model');
+    const runDirectory = await f.runDirectory();
+    expect(savedRunOf(error)).toBe(runDirectory);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        new RegExp(
+          `^\\[mst\\] Couldn't save the failed run to the result store .*; it is in ${runDirectory.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: `
+        )
+      )
+    );
+  });
+
+  it("doesn't name a failed run it couldn't save", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let batches = 0;
+    const f = await fixture(async (requests) => {
+      batches += 1;
+      if (batches === 2) {
+        // The run's directory is gone, and a file stands in its place.
+        const runDirectory = await f.runDirectory();
+        await fs.rename(runDirectory, `${runDirectory}.moved`);
+        await fs.writeFile(runDirectory, '');
+        throw new Error('invalid client option: model');
+      }
+      return requests.map(ok);
+    });
+    const error: unknown = await f.run().then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    expect(String(error)).toContain('invalid client option: model');
+    expect(savedRunOf(error)).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/^\[mst\] Couldn't save the run so far: /)
+    );
+  });
+
   it('stops on any other client error, keeping the variants that finished', async () => {
     let batches = 0;
     const f = await fixture(async (requests) => {
