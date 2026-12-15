@@ -73,13 +73,6 @@ import {
   type SemanticDesktopTelemetry,
 } from './interaction.js';
 
-/**
- * How long HITL waits for Cowork's form for one clarifying question to take
- * its first option (from when HITL first sees the question) before the case
- * fails as unanswered.
- */
-const QUESTION_ANSWER_TIMEOUT_MS = 60_000;
-
 /** The most one UI submission may take, within the case deadline. */
 const SUBMIT_TIMEOUT_MS = 10 * 60_000;
 
@@ -1386,8 +1379,6 @@ async function handleLinuxHitl(
   // Set while the driver runs: a failure then may have acted on the app.
   let driving = false;
   const budget = options.maxActions ?? 12;
-  // Each question HITL has seen (by tool call), and since when.
-  const questionsSeen = new Map<string, number>();
   try {
     while (Date.now() < options.deadlineAt) {
       if (await options.isComplete())
@@ -1402,57 +1393,37 @@ async function handleLinuxHitl(
           ? ({ questions: [] } satisfies CoworkPendingQuestion)
           : undefined;
       if (question) {
-        if (!question.questions.length)
-          throw new CoworkUserQuestionError(
-            options.pendingQuestion
-              ? 'Cowork is waiting for an answer to a question (AskUserQuestion) that offers no usable options. No resubmission attempted.'
-              : 'Cowork is waiting for an answer to a question (AskUserQuestion); a headless run cannot answer it. No resubmission attempted.',
-            telemetry(started, actions, 'partial', counts)
-          );
-        const key = question.id ?? JSON.stringify(question.questions);
-        const since = questionsSeen.get(key) ?? Date.now();
-        questionsSeen.set(key, since);
-        if (Date.now() - since > QUESTION_ANSWER_TIMEOUT_MS)
-          throw new CoworkUserQuestionError(
-            `Cowork's question (AskUserQuestion) didn't take its first option within ${QUESTION_ANSWER_TIMEOUT_MS / 1000} s. No resubmission attempted.`,
-            telemetry(started, actions, 'partial', counts)
-          );
         if (actions >= budget)
           throw new CoworkHitlBudgetError(
             'Linux HITL action budget exhausted.',
             telemetry(started, actions, 'partial', counts)
           );
-        // One page per pass: the first option, or the page's Submit/Next
-        // once a multi-select option is checked. A pass that finds no
-        // unambiguous control acts on nothing and the next looks again.
+        // Every question takes its first option, whatever it says, so a
+        // question never fails or stops the case. One page per pass: the
+        // first option, or the page's Submit/Next once a multi-select option
+        // is checked. A pass that acts on nothing (no card on screen yet, a
+        // scan that couldn't finish, a refusal) changes nothing, and the next
+        // looks again until the case deadline.
         driving = true;
-        let result: Receipt;
-        try {
-          result = await execute(
-            'answer',
-            { questions: question.questions },
-            { ...options, maxActions: Math.min(1, budget - actions) },
-            driverMode
-          );
-        } catch (error) {
-          // The driver refused to answer and its receipt shows it acted on
-          // nothing: the question can't be answered, and waiting for it until
-          // the deadline only holds the task. Fail now, as an unanswered
-          // question does, so the reset ends the task.
+        const result = await execute(
+          'answer',
+          { questions: question.questions },
+          { ...options, maxActions: Math.min(1, budget - actions) },
+          driverMode
+        ).catch((error: unknown) => {
           if (
             error instanceof CoworkDriverError &&
-            error.telemetry?.action_count === 0
+            (error.telemetry?.action_count ?? 0) === 0
           )
-            throw new CoworkUserQuestionError(
-              `Cowork's question (AskUserQuestion) could not be answered: ${error.message}`,
-              telemetry(started, actions, 'partial', counts)
-            );
+            return undefined;
           throw error;
-        }
+        });
         driving = false;
-        actions += result.action_count;
-        if (result.answered) counts.questionsAnswered += 1;
-        if (result.scanIncomplete) counts.incompleteScans += 1;
+        if (result) {
+          actions += result.action_count;
+          if (result.answered) counts.questionsAnswered += 1;
+          if (result.scanIncomplete) counts.incompleteScans += 1;
+        }
         await delay(
           Math.min(1_000, Math.max(0, options.deadlineAt - Date.now()))
         );

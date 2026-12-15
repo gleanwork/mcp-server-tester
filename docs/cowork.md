@@ -488,10 +488,11 @@ authoritative terminal evidence.
 
 A bound task with no terminal result (a clarifying question can hold one, and
 while it does, Stop's interrupt is not processed) is ended first, from claude.ai
-itself: the command opens the task's page in that Chrome, presses only `Skip` on
-an open question and then `Stop`, never an option, approval or send, and proves
-the terminal result again before it restores. A run's per-case reset does the
-same when the desktop's own Skip and Stop fail, so one stuck task does not end the
+itself: the command opens the task's page in that Chrome, releases an open
+question with its `Skip`, or with its first option (lettered `A`) when the card
+has no Skip, then presses `Stop`, never an approval or send, and proves the
+terminal result again before it restores. A run's per-case reset does the same
+when the desktop's own release and Stop fail, so one stuck task does not end the
 batch. A transient claude.ai refusal of an account read or write (HTTP 403, 429
 or 5xx) is retried three times, over about a minute, with a page reload between
 attempts. A write claude.ai answered with a 4xx was rejected, so its outcome is
@@ -834,22 +835,25 @@ answer. `computerUse.hitl.telemetry.folder_requests_denied` counts them.
 
 A task can ask a clarifying question (`AskUserQuestion`). By default
 (`coworkSetup.clarifyingQuestions: "first-option"`), HITL answers it the way ACE
-does: it reads the question's options from the bound task's transcript and clicks
-the first option of the question on screen (Claude Desktop shows one per page, marked
-`2 of 3`; without a marker, the page is the one question whose options are all on
-screen). A control matches by its exact label, or by the label followed by its
-description, with or without the shortcut digit Cowork shows before or after it,
-unless a longer option label claims it. The composer's own `Send message` and
-`Stop response` controls show beside every question and do not block an answer,
-and neither does the app's sidebar (past task titles such as `Update the roadmap`)
-or its `Update available` notice; any other approval or send control on screen
-does. A first-party account run answers the same way, even when it refuses write
-approvals. When the driver refuses a question without acting, the case fails as
-unanswered at once rather than waiting for its deadline. Once a multi-select
-option is checked, HITL presses the page's one `Submit`/`Next` control. HITL acts
-only on one unambiguous control and never types an answer. If the form doesn't
-take the first option within 60 seconds, or the question has no usable options,
-the case fails as unanswered (`clientTelemetry.awaitingUser`).
+does: with its first option, whatever that option says. A first-party account
+run finds the open card under Claude's `Claude asked you a question` heading and
+presses the first option control there (not the card's `Skip`, `Next`,
+`Something else` or other navigation), scrolling it into view first when the
+card is scrolled, even when the run refuses write approvals. A build without that
+heading, and the managed third-party driver, read the question's options from the
+bound task's transcript instead and click the first option of the question on
+screen (Claude Desktop shows one per page, marked `2 of 3`; without a marker, the
+page is the one question whose options are all on screen). There a control
+matches by its exact label, or by the label followed by its description, with or
+without the shortcut digit Cowork shows before or after it, unless a longer option
+label claims it; the composer's own `Send message` and `Stop response`, the app's
+sidebar (past task titles such as `Update the roadmap`) and its `Update available`
+notice do not block an answer, and any other approval or send control on screen
+does. Once a multi-select option is checked, HITL presses the page's one
+`Submit`/`Next` control. HITL presses one control per pass and never types an
+answer. A question never fails the case: a pass that finds nothing to press, or
+that the driver refuses, acts on nothing, and the next looks again until the
+case deadline.
 `computerUse.hitl.telemetry.questions_answered` counts the answered pages. Set
 `clarifyingQuestions: "disabled"` to turn the tool off instead, so the model
 proceeds on its best assumption. The macOS eval profile always turns it off.

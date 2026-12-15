@@ -1349,17 +1349,137 @@ describe('account question safety', () => {
   });
 
   it.each([undefined, [], [{ labels: [] }], [{ labels: [' '] }]])(
-    'rejects malformed questions %j',
+    'acts on nothing for questions %j when no card shows',
     async (questions) => {
       const ui = new AccountUi();
       expect(await run('answer', ui, { questions })).toMatchObject({
-        status: 'failed',
-        error: 'invalid_questions',
+        status: 'hitl_checked',
         action_count: 0,
       });
-      expect(ui.scans).toBe(0);
+      expect(ui.actions).toEqual([]);
     }
   );
+});
+
+describe('the open question card', () => {
+  /** The card as Claude 18.35363 shows it: heading, question, options, then the composer. */
+  function cardUi(...options: LinuxUiNode[]): AccountUi {
+    const ui = new AccountUi();
+    ui.extra = [
+      node('asking', 'Asking a question'),
+      node('heading', 'Claude asked you a question', 'heading'),
+      node('text', 'How should I scale this?', 'panel'),
+      ...options,
+      node('else', 'Something else'),
+    ];
+    return ui;
+  }
+  const first = node(
+    'a',
+    'Parallel subagents (Recommended) Split the 6 months into monthly windows',
+    'toggle button'
+  );
+
+  it('gives the first option, whatever it says and whatever labels were asked', async () => {
+    const ui = cardUi(
+      first,
+      node('b', 'Search-narrowed pass Use Slack search', 'toggle button')
+    );
+    expect(
+      await run('answer', ui, { questions: [{ labels: ['Something else'] }] })
+    ).toMatchObject({ answered: 'option', action_count: 1 });
+    expect(ui.actions).toEqual([first.name]);
+  });
+
+  it('answers with no labels at all', async () => {
+    const ui = cardUi(first);
+    expect(await run('answer', ui, { questions: [] })).toMatchObject({
+      answered: 'option',
+    });
+    expect(ui.actions).toEqual([first.name]);
+  });
+
+  it('gives an option named like an approval, since it is only an answer', async () => {
+    const ui = cardUi(node('a', 'Always allow', 'toggle button'));
+    ui.extra.push(node('approval', 'Allow once'));
+    expect(await run('answer', ui)).toMatchObject({ answered: 'option' });
+    expect(ui.actions).toEqual(['Always allow']);
+  });
+
+  it('scrolls an off-screen first option into view before it is pressed', async () => {
+    const ui = cardUi({ ...first, showing: false });
+    expect(await run('answer', ui)).toMatchObject({
+      status: 'hitl_checked',
+      action_count: 1,
+    });
+    expect(ui.actions).toEqual(['reveal']);
+  });
+
+  it('skips the card navigation to its first option', async () => {
+    const ui = cardUi(
+      node('prev', 'Previous question'),
+      node('page', '1 of 2', 'static'),
+      node('next', 'Next question'),
+      first
+    );
+    expect(await run('answer', ui)).toMatchObject({ answered: 'option' });
+    expect(ui.actions).toEqual([first.name]);
+  });
+
+  it('submits a checked first option with the card’s one Submit', async () => {
+    const ui = cardUi({ ...first, selected: true }, node('submit', 'Submit'));
+    expect(await run('answer', ui)).toMatchObject({ answered: 'advance' });
+    expect(ui.actions).toEqual(['Submit']);
+  });
+
+  it('acts on nothing while the card shows no option yet', async () => {
+    const ui = cardUi();
+    expect(await run('answer', ui)).toMatchObject({
+      status: 'hitl_checked',
+      action_count: 0,
+    });
+  });
+
+  it('releases a question with no Skip by its first option before Stop', async () => {
+    class HeldUi extends AccountUi {
+      held = true;
+      running = true;
+      render() {
+        this.extra = this.held
+          ? [node('heading', 'Claude asked you a question', 'heading'), first]
+          : this.running
+            ? [node('stop', 'Stop response')]
+            : [];
+      }
+      override async activate(target: LinuxUiNode): Promise<void> {
+        await super.activate(target);
+        if (target.id === first.id) this.held = false;
+        if (target.name === 'Stop response') this.running = false;
+        this.render();
+      }
+    }
+    const ui = new HeldUi();
+    ui.render();
+    expect(await run('stop', ui)).toMatchObject({
+      status: 'ready',
+      action_count: 2,
+    });
+    expect(ui.actions).toEqual([first.name, 'Stop response']);
+  });
+
+  it("never takes a question it can't answer yet for a stopped task", async () => {
+    const ui = new AccountUi();
+    // Stop hides while the question shows; its first option isn't enabled.
+    ui.extra = [
+      node('heading', 'Claude asked you a question', 'heading'),
+      { ...first, enabled: false },
+    ];
+    expect(await run('stop', ui)).toMatchObject({
+      status: 'failed',
+      error: 'task_not_stopped',
+      action_count: 0,
+    });
+  });
 });
 
 describe('stopping a task held by a question', () => {

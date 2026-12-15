@@ -3909,7 +3909,8 @@ describe('settling a task from its claude.ai page', () => {
     const buttons = labels.map((label) => ({
       offsetParent: {},
       disabled: false,
-      textContent: label,
+      textContent: label.replace(/\n/g, ''),
+      innerText: label,
       getAttribute: () => null,
       click: () => clicked.push(label),
     }));
@@ -3931,6 +3932,17 @@ describe('settling a task from its claude.ai page', () => {
     expect(settle(['Skip', 'Decline', 'Stop response']).clicked).toEqual([
       'Skip',
     ]);
+  });
+
+  it('gives a question with no Skip its first option, lettered A', () => {
+    expect(
+      settle([
+        'A\nParallel subagents (Recommended)\nSplit the 6 months',
+        'B\nSearch-narrowed pass\nUse Slack search',
+        'Something else',
+        'Send message',
+      ]).clicked
+    ).toEqual(['A\nParallel subagents (Recommended)\nSplit the 6 months']);
   });
 
   it('stops a running task with no hold', () => {
