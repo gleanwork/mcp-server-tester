@@ -835,12 +835,12 @@ answer. `computerUse.hitl.telemetry.folder_requests_denied` counts them.
 
 A task can ask a clarifying question (`AskUserQuestion`). By default
 (`coworkSetup.clarifyingQuestions: "first-option"`), HITL answers it the way ACE
-does: with its first option, whatever that option says. A first-party account
-run finds the open card under Claude's `Claude asked you a question` heading and
-presses the first option control there (not the card's `Skip`, `Next`,
-`Something else` or other navigation), scrolling it into view first when the
-card is scrolled, even when the run refuses write approvals. A build without that
-heading, and the managed third-party driver, read the question's options from the
+does: with its first option, whatever that option says. Linux Cowork, first-party
+and managed third-party alike, finds the open card under Claude's `Claude asked
+you a question` heading and presses the first option control there (not the
+card's `Skip`, `Next`, `Something else` or other navigation), scrolling it into
+view first when the card is scrolled, even when the run refuses write approvals.
+A build without that heading reads the question's options from the
 bound task's transcript instead and click the first option of the question on
 screen (Claude Desktop shows one per page, marked `2 of 3`; without a marker, the
 page is the one question whose options are all on screen). There a control

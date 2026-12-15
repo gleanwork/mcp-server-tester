@@ -12,6 +12,7 @@ import {
   hasPastedTextAttachment,
   pastePieces,
 } from './linuxUi.js';
+import { questionAction, questionCard } from './linuxQuestionCard.js';
 
 const COMPOSER = 'Write your prompt to Claude';
 const HEADER =
@@ -107,11 +108,6 @@ const NOT_OPTION =
   /^(?:Skip|Next|Back|Previous|Continue|Submit|Send|Cancel|Dismiss|Create|Allow|Accept|Connect|Approve|Stop|Show|Copy|Edit|Retry|More options|Read aloud|Restart conversation|Add |Press and hold|Progress|Working folder|Context|Start task|Deny)(?:\b|,)/i;
 const ADVANCE = /^(?:Submit|Send|Next|Continue)(?: answers?)?$/i;
 const PAGE = /^(\d+) of (\d+)$/i;
-/** Claude's heading over an open question (AskUserQuestion) card. */
-const QUESTION_HEADING = /^Claude asked you a question$/i;
-/** A question card's own navigation, never one of its options. */
-const QUESTION_NAVIGATION =
-  /^(?:Skip|Back|Previous|Next|Submit|Send|Continue|Something else|Dismiss|Close)(?:\b|$)/i;
 
 class DriverFailure extends Error {}
 
@@ -789,55 +785,6 @@ class FirstPartyDriver {
     );
     return this.receipt('diagnosed');
   }
-}
-
-/**
- * The open question card's nodes: those after the last question heading, up
- * to the composer, in tree order. Undefined when no card shows.
- */
-function questionCard(
-  nodes: readonly LinuxUiNode[]
-): readonly LinuxUiNode[] | undefined {
-  let start = -1;
-  nodes.forEach((node, index) => {
-    if (
-      node.visible &&
-      TEXT_ROLES.includes(node.role) &&
-      QUESTION_HEADING.test(normalized(node.name))
-    )
-      start = index;
-  });
-  if (start < 0) return undefined;
-  const rest = nodes.slice(start + 1);
-  const end = rest.findIndex(
-    (node) => node.role === 'entry' && label(node) === COMPOSER
-  );
-  return end < 0 ? rest : rest.slice(0, end);
-}
-
-/**
- * The control that moves an open question on: its first option (scrolled
- * into view first when off screen), or the card's one Submit/Next once that
- * option is checked. Undefined when the card shows no option yet.
- */
-function questionAction(
-  card: readonly LinuxUiNode[]
-): { node: LinuxUiNode; kind: 'option' | 'advance' | 'reveal' } | undefined {
-  const first = card.find(
-    (node) =>
-      node.visible &&
-      node.enabled &&
-      OPTION_ROLES.includes(node.role) &&
-      normalized(node.name) !== '' &&
-      !QUESTION_NAVIGATION.test(normalized(node.name))
-  );
-  if (!first) return undefined;
-  if (!first.showing) return { node: first, kind: 'reveal' };
-  if (!first.selected) return { node: first, kind: 'option' };
-  const advance = controls(card, (name) => ADVANCE.test(name.trim()));
-  return advance.length === 1
-    ? { node: advance[0]!, kind: 'advance' }
-    : undefined;
 }
 
 function validQuestions(

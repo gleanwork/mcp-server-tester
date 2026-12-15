@@ -13,6 +13,7 @@ import {
   hasPastedTextAttachment,
   pastePieces,
 } from './linuxUi.js';
+import { questionAction, questionCard } from './linuxQuestionCard.js';
 
 /** An incomplete scan cannot establish that any control is safe to act on. */
 const SCAN_INCOMPLETE = new Set([
@@ -147,6 +148,51 @@ function validQuestions(value: unknown): value is { labels: string[] }[] {
         )
     )
   );
+}
+
+/**
+ * The question's first option by the transcript's labels, or its page's one
+ * Submit/Next once that option is checked: for a form without Claude's
+ * question card.
+ */
+function labelledAction(
+  nodes: readonly LinuxUiNode[],
+  questions: unknown
+): { node: LinuxUiNode; kind: 'option' | 'advance' } | undefined {
+  if (!validQuestions(questions)) return undefined;
+  const texts = controls(
+    nodes,
+    (name) => QUESTION_PAGE.test(name.trim()),
+    TEXT_ROLES,
+    { enabled: false, raw: true }
+  ).map((node) => node.name.trim());
+  const page = questionPage(texts, questions.length);
+  if (page === null) return undefined;
+  const labels = questions[page]!.labels.map(normalized);
+  const exact = controls(
+    nodes,
+    (name) => normalized(name) === labels[0],
+    OPTION_ROLES,
+    { raw: true }
+  );
+  const options = exact.length
+    ? exact
+    : controls(
+        nodes,
+        (name) =>
+          firstOptionOwner(labels, normalized(name)) && !NOT_OPTION.test(name),
+        OPTION_ROLES,
+        { raw: true }
+      );
+  if (options.length !== 1) return undefined;
+  const option = options[0]!;
+  if (!option.selected) return { node: option, kind: 'option' };
+  const advance = controls(nodes, (name) => ADVANCE.test(name.trim()), [
+    'button',
+  ]);
+  return advance.length === 1
+    ? { node: advance[0]!, kind: 'advance' }
+    : undefined;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -497,60 +543,37 @@ class ThirdPartyDriver {
     }
   }
 
-  /** Take one unambiguous first-option or advance action on a question form. */
+  /**
+   * Take one first-option or advance action on a question form: on Claude's
+   * question card when it shows, whatever its options say, else by the
+   * transcript's labels.
+   */
   async answer(questions: unknown): Promise<ThirdPartyReceipt> {
-    if (!validQuestions(questions))
-      throw new DriverFailure('invalid_questions');
     const notFound = (): ThirdPartyReceipt => ({
       ...this.receipt('hitl_checked'),
       question: 'not_found',
     });
-    let target: LinuxUiNode;
-    let answered: 'option' | 'advance' = 'option';
+    let next: ReturnType<typeof questionAction>;
     try {
       const nodes = await this.scan();
-      const texts = controls(
-        nodes,
-        (name) => QUESTION_PAGE.test(name.trim()),
-        TEXT_ROLES,
-        { enabled: false, raw: true }
-      ).map((node) => node.name.trim());
-      const page = questionPage(texts, questions.length);
-      if (page === null) return notFound();
-      const labels = questions[page]!.labels.map(normalized);
-      const exact = controls(
-        nodes,
-        (name) => normalized(name) === labels[0],
-        OPTION_ROLES,
-        { raw: true }
-      );
-      const options = exact.length
-        ? exact
-        : controls(
-            nodes,
-            (name) =>
-              firstOptionOwner(labels, normalized(name)) &&
-              !NOT_OPTION.test(name),
-            OPTION_ROLES,
-            { raw: true }
-          );
-      if (options.length !== 1) return notFound();
-      target = options[0]!;
-      if (target.selected) {
-        const advance = controls(nodes, (name) => ADVANCE.test(name.trim()), [
-          'button',
-        ]);
-        if (advance.length !== 1) return notFound();
-        target = advance[0]!;
-        answered = 'advance';
-      }
+      const card = questionCard(nodes);
+      // An open card waits for its own action; the labels are for forms
+      // without one.
+      next = card ? questionAction(card) : labelledAction(nodes, questions);
     } catch (error) {
       if (error instanceof LinuxUiError && SCAN_INCOMPLETE.has(error.code))
         return { ...this.receipt('hitl_checked'), scan: 'incomplete' };
       throw error;
     }
-    await this.action(() => this.ui.activate(target));
-    return { ...this.receipt('hitl_checked'), answered };
+    if (!next) return notFound();
+    const { node, kind } = next;
+    await this.action(() =>
+      kind === 'reveal' ? this.ui.reveal(node) : this.ui.activate(node)
+    );
+    return {
+      ...this.receipt('hitl_checked'),
+      ...(kind === 'reveal' ? {} : { answered: kind }),
+    };
   }
 
   async hitl(approveWrites: boolean): Promise<ThirdPartyReceipt> {

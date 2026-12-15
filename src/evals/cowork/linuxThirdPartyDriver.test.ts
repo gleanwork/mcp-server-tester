@@ -1097,17 +1097,50 @@ describe('clarifying questions', () => {
     expect([two.receipt.question, two.pressed]).toEqual(['not_found', []]);
   });
 
-  it('refuses questions without usable labels', async () => {
+  it('gives Claude\u2019s question card its first option, with or without labels', async () => {
+    const unlabelled = [null, [], [question()], [{ labels: [' '] }], ['A']];
+    // No card and no usable label: nothing to press, and no failure.
+    for (const questions of unlabelled) {
+      const none = await answer(questions, { name: 'A' });
+      expect([none.receipt.error, none.pressed]).toEqual([undefined, []]);
+    }
+    // On the card, its first option, even when the labels name another.
     for (const questions of [
-      null,
-      [],
-      [question()],
-      [{ labels: [' '] }],
-      ['A'],
-    ])
-      expect((await answer(questions, { name: 'A' })).receipt.error).toBe(
-        'invalid_questions'
+      ...unlabelled,
+      [question('Option two', 'Option one')],
+    ]) {
+      const card = await answer(
+        questions,
+        { name: 'Claude asked you a question', role: 'heading' },
+        { name: 'Option one Its description', role: 'toggle button' },
+        { name: 'Option two', role: 'toggle button' },
+        { name: 'Something else', role: 'button' }
       );
+      expect([card.receipt.answered, card.pressed]).toEqual([
+        'option',
+        ['Option one Its description'],
+      ]);
+    }
+    // Off screen: scrolled into view first, and pressed by the next pass.
+    const hidden = await answer(
+      [],
+      { name: 'Claude asked you a question', role: 'heading' },
+      { name: 'Option one', role: 'toggle button', showing: false }
+    );
+    expect([hidden.receipt.answered, hidden.pressed]).toEqual([
+      undefined,
+      ['reveal Option one'],
+    ]);
+    // A card whose first option can't be pressed yet waits: the labels
+    // never press a control outside it.
+    const waiting = await answer(
+      [question('Option one')],
+      { name: 'Claude asked you a question', role: 'heading' },
+      { name: 'Option one', role: 'toggle button', enabled: false },
+      { name: COMPOSER, role: 'entry' },
+      { name: 'Option one', role: 'radio button' }
+    );
+    expect(waiting.pressed).toEqual([]);
   });
 
   it('acts on nothing when the scan cannot finish', async () => {
