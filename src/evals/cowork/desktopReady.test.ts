@@ -23,6 +23,10 @@ function node(role: string, name: string, id = `${role}:${name}`): LinuxUiNode {
 
 const PROMPT = node('entry', 'Write your prompt to Claude');
 const START = node('button', 'Start task');
+const SUBMITS = ['Start task', 'Send message'];
+/** Desktop 19's unified new-task screen. */
+const NEW_SESSION = node('heading', 'New session');
+const SEND = node('button', 'Send message');
 
 /** A scripted desktop on a fake clock: every tick advances `now`. */
 class FakeDesktop implements ReadyDesktop {
@@ -33,7 +37,7 @@ class FakeDesktop implements ReadyDesktop {
   lines: string[] = [];
   /** What the app shows; read on every nodes(). */
   screen: () => readonly LinuxUiNode[] | undefined = () => [PROMPT];
-  /** What a press of Start task appends to the VM log, by press count. */
+  /** What a press of the submit button appends to the VM log, by press count. */
   onStart: (count: number) => string = () => '';
 
   async nodes() {
@@ -41,9 +45,9 @@ class FakeDesktop implements ReadyDesktop {
   }
   async press(target: LinuxUiNode) {
     this.pressed.push(target.name);
-    if (target.name === 'Start task')
+    if (SUBMITS.includes(target.name))
       this.vm += this.onStart(
-        this.pressed.filter((name) => name === 'Start task').length
+        this.pressed.filter((name) => SUBMITS.includes(name)).length
       );
     return true;
   }
@@ -303,6 +307,51 @@ describe('desktopReady', () => {
       desktopReady(desktop, desktop.options({ warmVm: true }))
     ).resolves.toBe("the warm-up task couldn't be started");
     expect(desktop.pressed).toEqual(['Continue', 'Continue', 'Continue']);
+  });
+
+  it("starts the warm-up task with Desktop 19's Send message on a new session", async () => {
+    const desktop = new FakeDesktop();
+    desktop.screen = () => [NEW_SESSION, PROMPT, SEND];
+    desktop.onStart = () => '[Keepalive] Starting\n';
+    await expect(
+      desktopReady(desktop, desktop.options({ warmVm: true }))
+    ).resolves.toBeUndefined();
+    expect(desktop.pressed).toEqual(['Send message']);
+  });
+
+  it('prefers Start task to Send message when a desktop shows both', async () => {
+    const desktop = new FakeDesktop();
+    desktop.screen = () => [NEW_SESSION, PROMPT, SEND, START];
+    desktop.onStart = () => '[Keepalive] Starting\n';
+    await expect(
+      desktopReady(desktop, desktop.options({ warmVm: true }))
+    ).resolves.toBeUndefined();
+    expect(desktop.pressed).toEqual(['Start task']);
+  });
+
+  it('sends nothing beside two New session headings', async () => {
+    const desktop = new FakeDesktop();
+    desktop.screen = () => [
+      NEW_SESSION,
+      node('heading', 'New session', 'heading:2'),
+      PROMPT,
+      SEND,
+    ];
+    await expect(
+      desktopReady(desktop, desktop.options({ warmVm: true }))
+    ).resolves.toBe("the warm-up task couldn't be started");
+    expect(desktop.pressed).toEqual([]);
+  });
+
+  it("never sends the warm-up into a session's reply composer", async () => {
+    // A session view's reply composer also says Send message, without the
+    // New session heading.
+    const desktop = new FakeDesktop();
+    desktop.screen = () => [node('heading', 'OK reply'), PROMPT, SEND];
+    await expect(
+      desktopReady(desktop, desktop.options({ warmVm: true }))
+    ).resolves.toBe("the warm-up task couldn't be started");
+    expect(desktop.pressed).toEqual([]);
   });
 
   it('reports a warm-up task that could not start', async () => {

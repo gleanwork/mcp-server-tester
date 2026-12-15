@@ -89,6 +89,21 @@ function button(
   return nodes.find((node) => node.role === 'button' && text(node) === name);
 }
 
+/**
+ * The new-task composer's submit button: Start task on Desktop 18, Send
+ * message on Desktop 19's unified screen. A session's reply composer also
+ * says Send message, so that counts only beside the New session heading.
+ */
+function submitButton(nodes: readonly LinuxUiNode[]): LinuxUiNode | undefined {
+  const start = button(nodes, 'Start task');
+  if (start) return start;
+  // One New session heading, as the third-party driver requires.
+  const fresh = nodes.filter(
+    (node) => node.role === 'heading' && text(node) === 'New session'
+  );
+  return fresh.length === 1 ? button(nodes, 'Send message') : undefined;
+}
+
 function hasNotice(nodes: readonly LinuxUiNode[]): boolean {
   return nodes.some((node) => GATEWAY_NOTICE.test(text(node).toLowerCase()));
 }
@@ -185,7 +200,7 @@ export async function desktopReady(
       }
       // Never behind the notice, though its Start task can be on the bus.
       const target =
-        nodes && !hasNotice(nodes) ? button(nodes, 'Start task') : undefined;
+        nodes && !hasNotice(nodes) ? submitButton(nodes) : undefined;
       if (target && (await desktop.press(target).catch(() => false)))
         return true;
       await tick(1000);
