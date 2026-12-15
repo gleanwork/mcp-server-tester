@@ -182,6 +182,51 @@ describe('shared configs', () => {
     );
   });
 
+  it("asks for the client when the eval config sets only a shared config's client's options", async () => {
+    installPlugins([
+      acme({
+        base: { client: 'acme/client/other' },
+        recommended: { client: 'acme/client/echo', trials: 2 },
+      }),
+    ]);
+    const resolve = (own: Record<string, unknown>) =>
+      resolveConfigExtends(
+        {
+          name: 'options',
+          extends: ['acme/config/base', 'acme/config/recommended'],
+          datasets: ['./cases.json'],
+          ...own,
+        } as never,
+        ['acme']
+      );
+    expect(() => resolve({ clientOptions: { timeout: 1 } })).toThrow(
+      'The eval config sets "clientOptions" but not "client", so "acme/config/recommended"\'s client "acme/client/echo" no longer applies (an eval config\'s client and options replace a shared config\'s together). Set "client" too, for example "client": "acme/client/echo".'
+    );
+    // Naming the client keeps it, with the eval config's options.
+    expect(
+      resolve({ client: 'acme/client/echo', clientOptions: { timeout: 1 } })
+    ).toMatchObject({
+      client: 'acme/client/echo',
+      clientOptions: { timeout: 1 },
+      trials: 2,
+    });
+  });
+
+  it('keeps options alone valid when no shared config sets a client', async () => {
+    installPlugins([acme({ recommended: { trials: 2 } })]);
+    const config = resolveConfigExtends(
+      {
+        name: 'options',
+        extends: ['acme/config/recommended'],
+        datasets: ['./cases.json'],
+        clientOptions: { timeout: 1 },
+      } as never,
+      ['acme']
+    );
+    expect(config).toMatchObject({ clientOptions: { timeout: 1 }, trials: 2 });
+    expect(config).not.toHaveProperty('client');
+  });
+
   it('runs an eval whose client and judge come from a config', async () => {
     const dir = await evalDir({
       name: 'run',

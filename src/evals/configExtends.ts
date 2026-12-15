@@ -74,9 +74,23 @@ function applyExtends(
   // replaces the shared config's client, so one client's options never
   // apply to another.
   const ownsClient = 'client' in own || 'clientOptions' in own;
+  const shared = references.map((reference) => ({
+    reference,
+    config: sharedConfig(reference),
+  }));
+  // Options alone would silently swap the shared config's client for the
+  // default one, which fails only when a trial starts; ask for the client.
+  const replaced = [...shared]
+    .reverse()
+    .find(({ config }) => typeof config.client === 'string');
+  if ('clientOptions' in own && !('client' in own) && replaced) {
+    throw new Error(
+      `The eval config sets "clientOptions" but not "client", so "${replaced.reference}"'s client "${String(replaced.config.client)}" no longer applies (an eval config's client and options replace a shared config's together). Set "client" too, for example "client": "${String(replaced.config.client)}".`
+    );
+  }
   return Object.assign(
     {},
-    ...references.map(sharedConfig).map((config) => {
+    ...shared.map(({ config }) => {
       if (!ownsClient) return config;
       const { client: _client, clientOptions: _options, ...rest } = config;
       return rest;
