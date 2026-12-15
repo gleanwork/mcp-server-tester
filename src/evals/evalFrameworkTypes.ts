@@ -442,8 +442,18 @@ export interface ClientSessionReadiness {
   servers: MCPConfig[];
   /** Each server as the app will launch it, including resolved stdio paths. */
   resolve?: (server: MCPConfig) => MCPConfig;
-  /** Grants already installed at app setup; readiness must still see these exact names as reads. */
+  /**
+   * Grants installed at app setup. A listed grant must still be an exact,
+   * unambiguous read, or no trial runs. A missing grant is only a warning.
+   */
   requiredReadTools?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * The tools the client has since seen each server list as reads, by
+   * label, read after each trial. A server's catalog can change during a
+   * batch: the check after each trial accepts a call to one of these on a
+   * `read-only` server, as well as the tools listed before the first trial.
+   */
+  listedReadTools?: () => ReadonlyMap<string, ReadonlySet<string>>;
   /** Where MST reads the existing readiness retry setting first. */
   env?: Readonly<Record<string, string | undefined>>;
 }

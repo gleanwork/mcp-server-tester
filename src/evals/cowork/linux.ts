@@ -21,8 +21,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { CoworkDesktop } from './desktop.js';
 import {
   hasLinuxReadGrants,
+  LinuxReadPolicyError,
   linuxReadPolicies,
+  refreshLinuxReadPolicies,
   type LinuxReadPolicies,
+  type LinuxReadPolicyChanges,
+  type LinuxToolPolicy,
 } from './linuxReadPolicy.js';
 import { installedDebApp } from '../installedApp.js';
 import { ClientUnavailableError } from '../clientUnavailable.js';
@@ -1098,7 +1102,13 @@ const coworkLinuxThirdParty: CoworkDesktop = {
     let original: string | undefined;
     let ownedText: string | undefined;
     let headerFiles: ServerHeaderFiles | undefined;
-    let readPolicies: LinuxReadPolicies | undefined;
+    let readPolicies: Map<string, LinuxToolPolicy> | undefined;
+    // Set with grants: the settings text for the current `readPolicies`,
+    // and the same servers' catalogs listed again. See `refreshReadPolicies`.
+    let ownedSettingsText: (() => string) | undefined;
+    let listReadPolicies:
+      | (() => ReturnType<typeof refreshLinuxReadPolicies>)
+      | undefined;
     const installedSettings =
       settingsFile === '/run/mst/settings/managed-settings.json'
         ? '/etc/claude-desktop/managed-settings.json'
@@ -1173,63 +1183,63 @@ const coworkLinuxThirdParty: CoworkDesktop = {
             toolMetadataProxy
           );
         }
-        ownedText = `${JSON.stringify(
-          coworkLinuxOwnedSettings(base, {
-            readPolicies,
-            servers,
-            plugins,
-            paths: stdioPaths,
-            approveWriteTools:
-              evalConfig.coworkSetup?.approveWriteTools === true,
-            ...(model ? { model } : {}),
-            helpers: headerFiles.helpers,
-            ...(otlpSettings ? { telemetry: otlpSettings } : {}),
-            ...(evalConfig.coworkSetup?.egressAllowedHosts
-              ? {
-                  egressAllowedHosts: evalConfig.coworkSetup.egressAllowedHosts,
-                }
-              : {}),
-            ...(evalConfig.coworkSetup?.disabledBuiltinTools
-              ? {
-                  disabledBuiltinTools:
-                    evalConfig.coworkSetup.disabledBuiltinTools,
-                }
-              : {}),
-            ...(evalConfig.coworkSetup?.toolSearch !== undefined
-              ? { toolSearch: evalConfig.coworkSetup.toolSearch }
-              : {}),
-            ...(evalConfig.coworkSetup?.clarifyingQuestions
-              ? {
-                  clarifyingQuestions:
-                    evalConfig.coworkSetup.clarifyingQuestions,
-                }
-              : {}),
-          }),
-          null,
-          2
-        )}\n`;
+        const ownedOptions = {
+          readPolicies,
+          servers,
+          plugins,
+          paths: stdioPaths,
+          approveWriteTools: evalConfig.coworkSetup?.approveWriteTools === true,
+          ...(model ? { model } : {}),
+          helpers: headerFiles.helpers,
+          ...(otlpSettings ? { telemetry: otlpSettings } : {}),
+          ...(evalConfig.coworkSetup?.egressAllowedHosts
+            ? {
+                egressAllowedHosts: evalConfig.coworkSetup.egressAllowedHosts,
+              }
+            : {}),
+          ...(evalConfig.coworkSetup?.disabledBuiltinTools
+            ? {
+                disabledBuiltinTools:
+                  evalConfig.coworkSetup.disabledBuiltinTools,
+              }
+            : {}),
+          ...(evalConfig.coworkSetup?.toolSearch !== undefined
+            ? { toolSearch: evalConfig.coworkSetup.toolSearch }
+            : {}),
+          ...(evalConfig.coworkSetup?.clarifyingQuestions
+            ? {
+                clarifyingQuestions: evalConfig.coworkSetup.clarifyingQuestions,
+              }
+            : {}),
+        };
+        // Rebuilt from `readPolicies` as it is now, so a refresh never
+        // depends on the document sharing its policy records.
+        const settingsText = () =>
+          `${JSON.stringify(coworkLinuxOwnedSettings(base, ownedOptions), null, 2)}\n`;
+        ownedText = settingsText();
+        if (readPolicies) {
+          const current = readPolicies;
+          const helpers = headerFiles.helpers;
+          ownedSettingsText = settingsText;
+          listReadPolicies = () =>
+            refreshLinuxReadPolicies(
+              current,
+              servers,
+              env,
+              { plugins, paths: stdioPaths },
+              base,
+              helpers,
+              toolMetadataProxy
+            );
+        }
         staged = true;
         await writeSettingsText(settingsFile, ownedText);
       }
       releaseClient = await holdForAutomation(env);
       // A failed restart may already have installed the grants.
       revokeReads = hasLinuxReadGrants(readPolicies);
-      if (owned && ownedDesktopSettings.get(settingsFile) !== ownedText) {
-        ownedDesktopSettings.delete(settingsFile);
-        try {
-          await restartDesktop(env.MST_DESKTOP_RESTART!, {
-            ...process.env,
-            ...env,
-          });
-        } catch (error) {
-          // No trial was sent: each is recorded as not submitted.
-          throw new ClientUnavailableError(
-            error instanceof Error ? error.message : String(error),
-            { cause: error }
-          );
-        }
-        ownedDesktopSettings.set(settingsFile, ownedText!);
-      }
+      if (owned && ownedDesktopSettings.get(settingsFile) !== ownedText)
+        await restartWithOwnedSettings();
       await checkAndProbe();
     } catch (error) {
       // A desktop that isn't ready gets a restart next time.
@@ -1242,8 +1252,53 @@ const coworkLinuxThirdParty: CoworkDesktop = {
       dispose: restore,
       ...(app ? { app } : {}),
       ...(owned ? { recoverReset } : {}),
-      ...(readPolicies ? { readPolicies } : {}),
+      ...(readPolicies ? { readPolicies, refreshReadPolicies } : {}),
     };
+
+    async function restartWithOwnedSettings() {
+      ownedDesktopSettings.delete(settingsFile);
+      try {
+        await restartDesktop(env.MST_DESKTOP_RESTART!, {
+          ...process.env,
+          ...env,
+        });
+      } catch (error) {
+        // No trial was sent: each is recorded as not submitted.
+        throw new ClientUnavailableError(
+          error instanceof Error ? error.message : String(error),
+          { cause: error }
+        );
+      }
+      ownedDesktopSettings.set(settingsFile, ownedText!);
+    }
+
+    /**
+     * Before a trial: lists the servers again and merges what they list now
+     * into the grants (`refreshLinuxReadPolicies`). Restarts Desktop only
+     * when a rule changed, so a tool that comes and goes costs nothing.
+     * Throws `LinuxReadPolicyError`.
+     */
+    async function refreshReadPolicies(): Promise<LinuxReadPolicyChanges> {
+      const { policies, changes } = await listReadPolicies!();
+      if (!changes.allowed.length && !changes.asked.length) return changes;
+      for (const [label, policy] of policies) readPolicies!.set(label, policy);
+      // Restore must take back grants this refresh may install.
+      revokeReads ||= hasLinuxReadGrants(readPolicies);
+      try {
+        ownedText = ownedSettingsText!();
+        await writeSettingsText(settingsFile, ownedText);
+        await restartWithOwnedSettings();
+        await checkAndProbe();
+      } catch (error) {
+        // Unknown settings in the running app: no later trial may run.
+        ownedDesktopSettings.delete(settingsFile);
+        throw new LinuxReadPolicyError(
+          `Could not apply refreshed read permissions: ${error instanceof Error ? error.message : String(error)}`,
+          true
+        );
+      }
+      return changes;
+    }
 
     async function recoverReset(error: unknown, deadlineAt: number) {
       if (!(error instanceof LinuxCoworkRecoverableResetError)) return false;

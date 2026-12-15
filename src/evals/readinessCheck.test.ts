@@ -7,6 +7,7 @@ import type { MCPConfig } from '../config/mcpConfig.js';
 import {
   batchNotReady,
   checkReadOnlyCalls,
+  withListedReads,
   checkServersReady,
   checksServersAfterPrepare,
   READINESS_RETRY_DELAYS_MS,
@@ -99,7 +100,8 @@ describe('checkServersReady', () => {
 
   it.each([
     ['lookup,other', 'lookup', true],
-    ['other', 'lookup', false],
+    // A missing grant is a warning: the model can't call it.
+    ['other', 'lookup', true],
     ['lookup', 'save', false],
     ['lookup,LOOKUP', 'lookup', false],
   ] as const)(
@@ -121,6 +123,62 @@ describe('checkServersReady', () => {
       if (!result.ready)
         expect(result.reason).toMatch(/changed after its read permissions/);
       expect(result.servers[0]).not.toHaveProperty('tools');
+    }
+  );
+
+  it('warns about a missing grant and still runs the batch', async () => {
+    // Setup granted a shortcut tool the next listing dropped.
+    const log = vi.fn();
+    const result = await checkServersReady(
+      [{ ...readyStdioServer({ READINESS_TOOLS: 'lookup' }), label: 'docs' }],
+      {
+        requiredReadTools: new Map([['docs', new Set(['lookup', 'shortcut'])]]),
+        log,
+      }
+    );
+    expect(result.ready).toBe(true);
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      '[mst] docs no longer lists these read-permitted tools: shortcut. Continuing.'
+    );
+  });
+
+  it.each([
+    [
+      'lookup,LOOKUP',
+      'lookup',
+      false,
+      false,
+      'changed after its read permissions',
+    ],
+    ['LOOKUP', 'lookup', false, false, 'changed after its read permissions'],
+    ['lookup', 'save', true, false, 'changed after its read permissions'],
+    ['lookup', 'lookup', true, true, "can't see these servers' writes"],
+  ] as const)(
+    'blocks the batch when a missing grant coexists with an unsafe readiness result (%s, %s, writes=%s, readOnly=%s, %s)',
+    async (tools, name, writes, readOnly, reason) => {
+      const log = vi.fn();
+      const result = await checkServersReady(
+        [
+          {
+            ...readyStdioServer({
+              READINESS_TOOLS: tools,
+              ...(writes ? { READINESS_WRITE_TOOL: '1' } : {}),
+            }),
+            label: 'docs',
+          },
+        ],
+        {
+          requiredReadTools: new Map([['docs', new Set(['missing', name])]]),
+          ...(readOnly ? { readOnly: new Set(['docs']) } : {}),
+          log,
+        }
+      );
+      expect(result).toMatchObject({
+        ready: false,
+        reason: expect.stringContaining(reason),
+      });
+      // A batch that doesn't run doesn't also warn about the missing grant.
+      expect(log).not.toHaveBeenCalled();
     }
   );
 
@@ -547,6 +605,23 @@ describe('checkReadOnlyCalls', () => {
     expect(checkReadOnlyCalls(unattributed, listed, servers)).toBe(
       unattributed
     );
+  });
+
+  it('accepts a read the client saw a read-only server list later', () => {
+    const later = new Map([
+      ['docs', new Set(['query'])],
+      ['slack', new Set(['send_message'])],
+    ]);
+    const merged = withListedReads(listed, later);
+    // Only read-only servers are checked; `slack` has a write mode.
+    expect(merged).toEqual(new Map([['docs', new Set(['search', 'query'])]]));
+    const result = calling('docs', 'query');
+    expect(checkReadOnlyCalls(result, merged, servers)).toBe(result);
+    expect(
+      checkReadOnlyCalls(calling('docs', 'save'), merged, servers).error
+    ).toMatch(/^The client called docs\.save/);
+    expect(withListedReads(listed, undefined)).toBe(listed);
+    expect(withListedReads(undefined, later)).toBeUndefined();
   });
 
   it('leaves servers with a write mode, and trials no check covered, alone', () => {

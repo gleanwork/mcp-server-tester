@@ -53,6 +53,7 @@ import {
   checkReadOnlyCalls,
   checkServersReady,
   notReadyResult,
+  withListedReads,
 } from './readinessCheck.js';
 import { readOnlyServerLabels } from './writeModes.js';
 import type { MCPConfig } from '../config/mcpConfig.js';
@@ -733,7 +734,12 @@ async function runSessionBatch(
         resetBeforeCase && outcome.result.error
           ? await withDiagnosis(session, outcome.result)
           : outcome.result,
-        readiness?.ready ? readiness.readOnlyTools : undefined,
+        readiness?.ready
+          ? withListedReads(
+              readiness.readOnlyTools,
+              target?.listedReadTools?.()
+            )
+          : undefined,
         target?.servers ?? []
       );
       results.push(result);

@@ -17,6 +17,7 @@ import {
   truncatedPrompt,
 } from './coworkClient.js';
 import { endingOf, isInfrastructure } from './trialEnding.js';
+import { LinuxReadPolicyError } from './cowork/linuxReadPolicy.js';
 import { NativeTranscriptError } from './nativeTranscriptError.js';
 import { prepareClientBatch } from './prepareClientBatch.js';
 import {
@@ -356,6 +357,117 @@ describe('Cowork sessions', () => {
         });
         expect(mocks.transcript).not.toHaveBeenCalled();
         expect(mocks.submit).toHaveBeenCalledTimes(1);
+      } finally {
+        await session.close();
+      }
+    }
+  );
+
+  it('starts despite a missing grant and refreshes read permissions before each case', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    // How many cases were submitted when each refresh ran.
+    const submittedAtRefresh: number[] = [];
+    // Setup granted a shortcut tool the next listing drops.
+    const readPolicies = new Map<string, Record<string, 'allow' | 'ask'>>([
+      ['primary', { lookup: 'allow', shortcut: 'allow' }],
+    ]);
+    const refreshReadPolicies = vi.fn(async () => {
+      submittedAtRefresh.push(mocks.submit.mock.calls.length);
+      if (submittedAtRefresh.length > 1) return { allowed: [], asked: [] };
+      // The first case's listing shows a new read, `query`.
+      readPolicies.set('primary', { lookup: 'ask', query: 'allow' });
+      return { allowed: ['primary: query'], asked: ['primary: lookup'] };
+    });
+    mocks.setup.mockResolvedValue({
+      readPolicies,
+      refreshReadPolicies,
+      dispose: mocks.dispose,
+    });
+    // Case 1 calls the read listed only after the first check; case 2 calls
+    // a tool no listing showed.
+    const original = mocks.transcript.getMockImplementation()!;
+    const calling = (name: string) => async (options: unknown) => ({
+      ...((await original(options)) as ClaudeTranscript),
+      toolCalls: [
+        {
+          name,
+          source: 'mcp' as const,
+          server: 'primary',
+          rawName: `mcp__primary__${name}`,
+          arguments: {},
+          output: 'ok',
+          isError: false,
+          id: `call-${name}`,
+          durationMs: 0,
+        },
+      ],
+    });
+    mocks.transcript
+      .mockImplementationOnce(calling('query'))
+      .mockImplementationOnce(calling('other'));
+    mocks.readinessServer.mockImplementation(() =>
+      readyStdioServer({ READINESS_TOOLS: 'lookup' })
+    );
+    const real = await vi.importActual<typeof ReadinessCheck>(
+      './readinessCheck.js'
+    );
+    mocks.readiness.mockImplementation(real.checkServersReady);
+    const results = await collectClientBatch(
+      client(),
+      requests(),
+      readOnlyContext
+    );
+    expect(submittedAtRefresh).toEqual([0, 1]);
+    expect(results[0]?.events).toMatchObject([{ name: 'query' }]);
+    expect(results[0]?.error ?? '').not.toMatch(/didn't list/);
+    expect(results[1]?.error).toMatch(
+      /^The client called primary\.other, which its server didn't list/
+    );
+    expect(mocks.submit).toHaveBeenCalledTimes(2);
+    expect(stderr).toHaveBeenCalledWith(
+      '[mst:cowork] updated read permissions before case 1; allowed primary: query; now ask (writes) primary: lookup\n'
+    );
+  });
+
+  it.each([false, true])(
+    'does not submit a case whose read permissions could not be refreshed (stops the batch: %s)',
+    async (stopsBatch) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+      mocks.setup.mockResolvedValue({
+        readPolicies: new Map([['primary', { lookup: 'allow' }]]),
+        refreshReadPolicies: vi
+          .fn()
+          .mockRejectedValue(
+            new LinuxReadPolicyError(
+              'Cannot prepare read permissions: primary did not connect.',
+              stopsBatch
+            )
+          ),
+        dispose: mocks.dispose,
+      });
+      const session = await client().open!(
+        { config: clientConfig, input: { servers: [server] } },
+        readOnlyContext
+      );
+      try {
+        const outcome = await session.run({
+          caseId: 'refresh',
+          trial: 0,
+          input: { prompt: 'test' },
+        });
+        expect(outcome).toMatchObject({
+          continuation: stopsBatch ? 'stop' : 'continue',
+          result: {
+            error:
+              "Not submitted: MST could not refresh Cowork's read permissions before this case: Cannot prepare read permissions: primary did not connect.",
+            ending: { kind: 'infrastructure', broke: 'setup', retryable: true },
+            telemetry: { caseExecution: { status: 'not-submitted' } },
+          },
+        });
+        expect(mocks.submit).not.toHaveBeenCalled();
       } finally {
         await session.close();
       }

@@ -183,19 +183,29 @@ export async function checkServersReady(
         : []
     )
   );
-  // A grant belongs to the exact read seen during setup. If its name is now
-  // missing, ambiguous, or no longer a read, send no cases with that grant.
+  // A grant belongs to the exact read seen during setup. A listed name that
+  // is now a write, or is ambiguous by case, stops the batch. A missing name
+  // is only a warning: the model can't call a tool the server doesn't list,
+  // and the client checks the catalog again before each trial.
+  const missing = new Map<string, string[]>();
   const stale = results.find((result) => {
     const required = options.requiredReadTools?.get(result.label);
     if (!required?.size || !isMcpServerReady(result)) return false;
-    const names = result.tools ?? [];
-    return [...required].some(
-      (name) =>
-        !names.includes(name) ||
-        result.writeTools?.includes(name) ||
-        names.filter((other) => other.toLowerCase() === name.toLowerCase())
-          .length !== 1
-    );
+    const absent: string[] = [];
+    for (const name of required) {
+      const matches = (result.tools ?? []).filter(
+        (other) => other.toLowerCase() === name.toLowerCase()
+      );
+      if (matches.length === 0) absent.push(name);
+      else if (
+        matches.length !== 1 ||
+        matches[0] !== name ||
+        result.writeTools?.includes(name)
+      )
+        return true;
+    }
+    if (absent.length > 0) missing.set(result.label, absent);
+    return false;
   });
   // The tool names are for the check after each trial, not for results.
   for (const result of results) delete result.tools;
@@ -225,8 +235,13 @@ export async function checkServersReady(
           '; '
         )}. Put each behind a connector's dry-run proxy, or accept its writes in the eval config with \`"writes": { "<label>": "unguarded" }\` (ADR 0014).`,
     };
-  if (notReady.length === 0)
+  if (notReady.length === 0) {
+    for (const [label, names] of missing)
+      logLine(options)(
+        `[mst] ${label} no longer lists these read-permitted tools: ${names.join(', ')}. Continuing.`
+      );
     return { ready: true, servers: results, readOnlyTools };
+  }
   return {
     ready: false,
     servers: results,
@@ -285,6 +300,26 @@ export function readinessSetup(
   return (definition as { [CHECKS_AFTER_PREPARE]?: true })[CHECKS_AFTER_PREPARE]
     ? 'after-prepare'
     : 'direct';
+}
+
+/**
+ * `readOnly` with the reads a client saw those servers list after the check
+ * before the first trial (`ClientSessionReadiness.listedReadTools`). A
+ * server's catalog can change during a batch, so a tool it lists as a read
+ * only later is as checked as one it listed then. Only `readOnly`'s servers
+ * are kept.
+ */
+export function withListedReads(
+  readOnly: ReadOnlyTools | undefined,
+  listed: ReadOnlyTools | undefined
+): ReadOnlyTools | undefined {
+  if (!readOnly?.size || !listed?.size) return readOnly;
+  return new Map(
+    [...readOnly].map(([label, tools]) => [
+      label,
+      new Set([...tools, ...(listed.get(label) ?? [])]),
+    ])
+  );
 }
 
 /**

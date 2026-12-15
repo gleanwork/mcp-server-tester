@@ -1102,7 +1102,7 @@ Every server in every variant has a write mode before the run starts, or the run
 
 When the run loads, MST lists the tools of each `read-only` server it can launch. A tool that isn't read-only, by the proxy's rule (`readOnlyHint: true` and not `destructiveHint: true`), stops the run and names the server and its tools. A server MST can't list here is checked by the [readiness check](#server-readiness) before its first trial instead.
 
-MST doesn't sit between a `read-only` server and its client, so it checks each trial's transcript instead: a call to a tool the server didn't list at the readiness check ends the trial as a `setup` failure that `--resume` doesn't retry, `The client called docs.save, which its server didn't list when MST checked it: ...`. The server listed more tools to its client than to MST, for example because its tools depend on who signs in. MST can't stop that call, so put a server like that behind a connector's dry-run proxy.
+MST doesn't sit between a `read-only` server and its client, so it checks each trial's transcript instead: a call to a tool the server didn't list at the readiness check ends the trial as a `setup` failure that `--resume` doesn't retry, `The client called docs.save, which its server didn't list when MST checked it: ...`. The server listed more tools to its client than to MST, for example because its tools depend on who signs in. MST can't stop that call, so put a server like that behind a connector's dry-run proxy. Cowork on an owned Linux worker lists the servers again before each trial, and the check also accepts the reads those listings show ([read permissions](./cowork.md#read-permissions-on-an-owned-worker)).
 
 The run also doesn't start when:
 

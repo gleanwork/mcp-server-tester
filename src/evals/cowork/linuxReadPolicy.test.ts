@@ -5,7 +5,13 @@ import {
   readyStdioServer,
   startReadinessHttpServer,
 } from '../../../tests/mocks/readyServers.js';
-import { linuxReadPolicies } from './linuxReadPolicy.js';
+import {
+  LinuxReadPolicyError,
+  linuxReadPolicies,
+  mergeLinuxReadPolicies,
+  refreshLinuxReadPolicies,
+  type LinuxToolPolicy,
+} from './linuxReadPolicy.js';
 
 const stdio = { plugins: [], paths: {} };
 const from = (servers: MCPConfig[], base = {}, proxy = false) =>
@@ -144,5 +150,101 @@ describe('managed Linux read policies', () => {
       ).get('docs')
     ).toEqual({ '*': 'ask' });
     expect((await from([http], {}, true)).get('docs')).toEqual({ '*': 'ask' });
+  });
+});
+
+describe('refreshing managed Linux read policies before a trial', () => {
+  const catalog = (tools: string[], writes: string[] = []) => ({
+    tools,
+    writes: new Set(writes),
+  });
+  const current = new Map<string, LinuxToolPolicy>([
+    ['docs', { lookup: 'allow', save: 'ask', shortcut: 'allow' }],
+    ['tickets', { '*': 'ask' }],
+  ]);
+
+  it('allows new reads, asks for a grant that is now a write, and keeps a missing rule', () => {
+    const { policies, changes } = mergeLinuxReadPolicies(
+      current,
+      new Map([
+        [
+          'docs',
+          catalog(['query', 'lookup', 'save', 'drop'], ['lookup', 'drop']),
+        ],
+      ])
+    );
+    // `shortcut` is missing: kept. `drop` is a new write: no rule needed.
+    expect(policies.get('docs')).toEqual({
+      lookup: 'ask',
+      query: 'allow',
+      save: 'allow',
+      shortcut: 'allow',
+    });
+    expect(Object.keys(policies.get('docs')!)).toEqual([
+      'lookup',
+      'query',
+      'save',
+      'shortcut',
+    ]);
+    expect(changes).toEqual({
+      allowed: ['docs: query', 'docs: save'],
+      asked: ['docs: lookup'],
+    });
+    // An unlisted server keeps its rules; `current` is left unchanged.
+    expect(policies.get('tickets')).toEqual({ '*': 'ask' });
+    expect(current.get('docs')).toEqual({
+      lookup: 'allow',
+      save: 'ask',
+      shortcut: 'allow',
+    });
+  });
+
+  it('changes nothing when a granted tool only goes missing', () => {
+    expect(
+      mergeLinuxReadPolicies(current, new Map([['docs', catalog(['lookup'])]]))
+        .changes
+    ).toEqual({ allowed: [], asked: [] });
+  });
+
+  it('replaces the wildcard with exact rules once a server lists a read', () => {
+    const merge = (tools: string[], writes: string[]) =>
+      mergeLinuxReadPolicies(
+        current,
+        new Map([['tickets', catalog(tools, writes)]])
+      );
+    expect(merge(['close'], ['close']).policies.get('tickets')).toEqual({
+      '*': 'ask',
+    });
+    const { policies, changes } = merge(['find', 'close'], ['close']);
+    expect(policies.get('tickets')).toEqual({ close: 'ask', find: 'allow' });
+    expect(changes).toEqual({ allowed: ['tickets: find'], asked: [] });
+  });
+
+  it('refuses a name that differs from an existing rule only by case', () => {
+    expect(() =>
+      mergeLinuxReadPolicies(current, new Map([['docs', catalog(['LOOKUP'])]]))
+    ).toThrow(
+      expect.objectContaining({
+        name: 'LinuxReadPolicyError',
+        stopsBatch: true,
+        message: expect.stringContaining('LOOKUP differs from lookup'),
+      })
+    );
+  });
+
+  it('lists the same servers as setup and tells a failed listing from an ambiguous one', async () => {
+    const docs = {
+      ...readyStdioServer({ READINESS_TOOLS: 'lookup,query' }),
+      label: 'docs',
+    };
+    const refresh = (server: MCPConfig) =>
+      refreshLinuxReadPolicies(current, [server], {}, stdio, {}, new Map());
+    expect((await refresh(docs)).changes).toEqual({
+      allowed: ['docs: query'],
+      asked: [],
+    });
+    const failed = refresh({ ...docs, command: '/nonexistent/mcp-server' });
+    await expect(failed).rejects.toBeInstanceOf(LinuxReadPolicyError);
+    await expect(failed).rejects.toMatchObject({ stopsBatch: false });
   });
 });

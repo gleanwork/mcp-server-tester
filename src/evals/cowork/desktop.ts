@@ -7,7 +7,10 @@ import type {
   CoworkHitlReceipt,
 } from './interaction.js';
 import type { ClientApp } from '../installedApp.js';
-import type { LinuxReadPolicies } from './linuxReadPolicy.js';
+import type {
+  LinuxReadPolicies,
+  LinuxReadPolicyChanges,
+} from './linuxReadPolicy.js';
 
 /** The shared batch lifecycle does not choose OS paths or control an application.
  * Implementations must retain the existing bounded, no-resubmission contract. */
@@ -51,6 +54,13 @@ export interface CoworkDesktop {
     refreshAccount?(): Promise<void>;
     /** Exact prompt-free reads in the managed Linux worker's verified settings. */
     readPolicies?: LinuxReadPolicies;
+    /**
+     * Before each trial: list the servers again, allow reads they list now,
+     * switch a grant that is now a write to ask, and keep a missing tool's
+     * rule. Restarts Desktop and verifies its settings only when a rule
+     * changed. Throws `LinuxReadPolicyError`.
+     */
+    refreshReadPolicies?: () => Promise<LinuxReadPolicyChanges>;
     /** A final, verified recovery for a failed reset on a desktop we own. */
     recoverReset?(error: unknown, deadlineAt: number): Promise<boolean>;
     /**

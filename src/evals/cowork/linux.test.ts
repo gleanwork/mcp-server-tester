@@ -1019,6 +1019,38 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
     expect(await readFile(file, 'utf8')).toBe(original);
   });
 
+  it('restores wildcard ask when a refresh revokes the last read grant', async () => {
+    const { file, lifecycle } = await prepareOwned({}, {});
+    const prepared = await lifecycle;
+    try {
+      expect(prepared.readPolicies?.get('primary')).toEqual({
+        edit_item: 'ask',
+        read_item: 'allow',
+      });
+      catalogOpen.mockResolvedValueOnce({
+        listTools: async () => ({
+          tools: [{ name: 'read_item' }, { name: 'new_write' }],
+        }),
+      });
+      child.exec.mockClear();
+      expect(await prepared.refreshReadPolicies!()).toEqual({
+        allowed: [],
+        asked: ['primary: read_item'],
+      });
+      expect(prepared.readPolicies?.get('primary')).toEqual({ '*': 'ask' });
+      expect(JSON.parse(await readFile(file, 'utf8'))).toHaveProperty(
+        'managedMcpServers.0.toolPolicy',
+        { '*': 'ask' }
+      );
+      expect(child.exec.mock.calls.map(([cmd]) => String(cmd))).toEqual([
+        RESTART,
+        process.execPath,
+      ]);
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
   it('stages exact read grants per variant before submit, rejects a failed catalog before restart, and cleans up', async () => {
     const file = join(directory, 'settings.json');
     const headers = join(directory, 'mcp-headers', 'docs.json');
@@ -1058,10 +1090,70 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
     expect(
       child.exec.mock.calls.filter(([cmd]) => cmd === RESTART)
     ).toHaveLength(1);
-    await first.dispose();
+    const restarts = () =>
+      child.exec.mock.calls.filter(([cmd]) => cmd === RESTART).length;
+    const lists = (...tools: Array<{ name: string; annotations?: object }>) =>
+      catalogOpen.mockResolvedValueOnce({ listTools: async () => ({ tools }) });
+    const read = { readOnlyHint: true };
+    // Before each trial. The same catalog changes nothing: no restart.
+    expect(await first.refreshReadPolicies!()).toEqual({
+      allowed: [],
+      asked: [],
+    });
+    expect(restarts()).toBe(1);
+    // A shortcut tool comes and goes: the missing grant keeps its rule and
+    // a new read is allowed, before any trial can call it.
+    lists({ name: 'lookup', annotations: read }, { name: 'edit_item' });
+    expect(await first.refreshReadPolicies!()).toEqual({
+      allowed: ['docs: lookup'],
+      asked: [],
+    });
+    const policy = { edit_item: 'ask', lookup: 'allow', read_item: 'allow' };
+    expect(first.readPolicies?.get('docs')).toEqual(policy);
+    expect(await settings()).toEqual(policy);
     expect(
-      child.exec.mock.calls.filter(([cmd]) => cmd === RESTART)
-    ).toHaveLength(2);
+      child.exec.mock.calls
+        .slice(-2)
+        .map(([cmd, args]) => (cmd === RESTART ? RESTART : String(args[2])))
+    ).toEqual([RESTART, 'probe']);
+    expect(restarts()).toBe(2);
+    // A granted name that is now a write asks before the next trial.
+    lists(
+      { name: 'read_item', annotations: { ...read, destructiveHint: true } },
+      { name: 'lookup', annotations: read }
+    );
+    expect(await first.refreshReadPolicies!()).toEqual({
+      allowed: [],
+      asked: ['docs: read_item'],
+    });
+    expect(await settings()).toEqual({ ...policy, read_item: 'ask' });
+    expect(restarts()).toBe(3);
+    // A case-only rename is ambiguous: no later trial runs.
+    lists({ name: 'LOOKUP', annotations: read });
+    await expect(first.refreshReadPolicies!()).rejects.toMatchObject({
+      name: 'LinuxReadPolicyError',
+      stopsBatch: true,
+    });
+    // A failed listing changes nothing: only that trial goes unsent.
+    catalogOpen.mockRejectedValueOnce(new Error('not reachable'));
+    await expect(first.refreshReadPolicies!()).rejects.toMatchObject({
+      name: 'LinuxReadPolicyError',
+      stopsBatch: false,
+    });
+    expect(restarts()).toBe(3);
+    expect(await settings()).toEqual({ ...policy, read_item: 'ask' });
+    // Rules that can't be verified in the running app stop the batch.
+    lists({ name: 'other', annotations: read }, { name: 'edit_item' });
+    child.responses.push({ failed: true }, { failed: true });
+    await expect(first.refreshReadPolicies!()).rejects.toMatchObject({
+      stopsBatch: true,
+      message: expect.stringContaining(
+        'Could not apply refreshed read permissions'
+      ),
+    });
+    expect(restarts()).toBe(5);
+    await first.dispose();
+    expect(restarts()).toBe(6);
     expect(await readFile(file, 'utf8')).toBe('{}');
     catalogOpen.mockResolvedValueOnce({
       listTools: async () => ({

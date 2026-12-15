@@ -798,10 +798,34 @@ For a server with verified reads, MST writes exact rules such as
 annotated read-only and not destructive qualify. A launch's `--always-write` and
 argument-dispatched tools never qualify. Every other listed name gets `ask`.
 While the grants are installed, MST disables Auto mode, bypass mode and saved
-MCP approvals. New names have no rule and require manual approval; MST does not
-grant it. A server with no verified reads keeps `{"*": "ask"}`.
+MCP approvals. A name with no rule requires manual approval. A server with no
+verified reads uses `{"*": "ask"}`. If a refresh revokes its last read grant,
+MST restores that wildcard so new and unlisted tools still require approval.
 Two concurrent calls to the same approved read need no approval clicks. The
 worker refuses an incomplete or ambiguous catalog or a conflicting image policy.
+
+A server's catalog can change during a batch, for example when tools come and
+go between listings. The rules follow what the server lists at the time:
+
+| Before a case, the server lists              | Rule      | Effect                                              |
+| -------------------------------------------- | --------- | --------------------------------------------------- |
+| A read, new or already granted               | `allow`   | Runs without a prompt                               |
+| A granted name that is now a write           | `ask`     | A call needs approval; the write checks still apply |
+| Nothing for a granted name                   | Unchanged | The model can't call it; the next listing decides   |
+| A name that differs from a rule only by case | —         | The case and the rest of the batch aren't sent      |
+
+The readiness check before the first case warns about a granted tool the server
+no longer lists and runs the batch. A granted name that is now a write, or is
+ambiguous by case, still stops the batch there. Before each case, MST lists the
+servers again and merges the listing into the rules. It restarts Desktop and
+verifies the installed settings only when a rule changed, so a tool that comes
+and goes as the same read costs no restart. If the listing fails, that case
+isn't sent and the next case lists again. If the new rules can't be verified in
+the running app, no later case is sent. Unsent cases are retryable setup
+failures. For a `read-only` server, the check after each case accepts a call to
+any tool these listings showed as a read, not only the tools listed before the
+first case.
+
 An HTTP server using only the image's opaque headers helper, or a tool-metadata
 proxy that can rename the underlying tools, stays on `ask`: MST cannot verify
 the same identity and launch rules. Grants are per variant, not account grants.
