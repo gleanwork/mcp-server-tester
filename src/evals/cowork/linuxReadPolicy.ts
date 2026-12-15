@@ -88,10 +88,11 @@ export async function linuxReadPolicies(
 /**
  * Lists the same servers as setup again and merges what they list now into
  * `current`, which is left unchanged. A listed read is allowed and a listed
- * write asks. A name a server no longer lists keeps its rule: the model
+ * write asks. A grant a server no longer lists stays in place: the model
  * can't call a tool the server doesn't offer, and the next refresh sees it
- * if it returns. A name that differs from an existing rule only by case is
- * ambiguous and throws, as at setup.
+ * if it returns. When no grants remain, wildcard ask replaces exact rules.
+ * A name that differs from an existing rule only by case is ambiguous and
+ * throws, as at setup.
  */
 export async function refreshLinuxReadPolicies(
   current: LinuxReadPolicies,
@@ -147,7 +148,11 @@ export function mergeLinuxReadPolicies(
       if (after[name] === 'allow') allowed.push(`${label}: ${name}`);
       else if (before[name] === 'allow') asked.push(`${label}: ${name}`);
     }
-    policies.set(label, after);
+    // Report revocations by name before replacing exact rules with wildcard ask.
+    policies.set(
+      label,
+      Object.values(after).includes('allow') ? after : { '*': 'ask' }
+    );
   }
   return { policies, changes: { allowed, asked } };
 }

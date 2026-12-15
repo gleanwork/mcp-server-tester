@@ -755,7 +755,8 @@ annotated read-only and not destructive qualify. A launch's `--always-write` and
 argument-dispatched tools never qualify. Every other listed name gets `ask`.
 While the grants are installed, MST disables Auto mode, bypass mode and saved
 MCP approvals. A name with no rule requires manual approval. A server with no
-verified reads keeps `{"*": "ask"}`.
+verified reads uses `{"*": "ask"}`. If a refresh revokes its last read grant,
+MST restores that wildcard so new and unlisted tools still require approval.
 Two concurrent calls to the same approved read need no approval clicks. The
 worker refuses an incomplete or ambiguous catalog or a conflicting image policy.
 

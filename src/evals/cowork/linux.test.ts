@@ -1002,6 +1002,38 @@ describe('owned Linux Cowork desktop (MST_DESKTOP_OWNED=1)', () => {
     expect(await readFile(file, 'utf8')).toBe(original);
   });
 
+  it('restores wildcard ask when a refresh revokes the last read grant', async () => {
+    const { file, lifecycle } = await prepareOwned({}, {});
+    const prepared = await lifecycle;
+    try {
+      expect(prepared.readPolicies?.get('primary')).toEqual({
+        edit_item: 'ask',
+        read_item: 'allow',
+      });
+      catalogOpen.mockResolvedValueOnce({
+        listTools: async () => ({
+          tools: [{ name: 'read_item' }, { name: 'new_write' }],
+        }),
+      });
+      child.exec.mockClear();
+      expect(await prepared.refreshReadPolicies!()).toEqual({
+        allowed: [],
+        asked: ['primary: read_item'],
+      });
+      expect(prepared.readPolicies?.get('primary')).toEqual({ '*': 'ask' });
+      expect(JSON.parse(await readFile(file, 'utf8'))).toHaveProperty(
+        'managedMcpServers.0.toolPolicy',
+        { '*': 'ask' }
+      );
+      expect(child.exec.mock.calls.map(([cmd]) => String(cmd))).toEqual([
+        RESTART,
+        process.execPath,
+      ]);
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
   it('stages exact read grants per variant before submit, rejects a failed catalog before restart, and cleans up', async () => {
     const file = join(directory, 'settings.json');
     const headers = join(directory, 'mcp-headers', 'docs.json');
