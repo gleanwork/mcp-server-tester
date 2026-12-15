@@ -1055,6 +1055,13 @@ presses again. Claude keeps a draft across a reset and a restart, so a left
 prompt would fail the reset before every later case. A failed
 scan, a Stop control or too little time left to wait leaves the case to
 session binding, as before.
+If the final first-party reset finds Claude unclean (a scan that timed out,
+or not exactly one empty composer with its Model control, as when another
+Claude window is open), MST proves the failed case's task is over, restarts
+Claude once through `MST_DESKTOP_RESTART` as it does for the batch's connector
+settings, and opens the empty task again before the next case. A reset held by
+a task that is still running is not recovered this way: a restart doesn't end
+a cloud task.
 Before reset, first-party diagnosis captures a bounded accessibility dump, not
 a screenshot. The Linux adapter also collects native log tails and system state.
 Third-party diagnosis includes a screenshot (When something fails, in

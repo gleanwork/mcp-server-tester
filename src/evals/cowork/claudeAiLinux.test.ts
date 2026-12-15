@@ -84,6 +84,10 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
           restart: vi.fn(async () => {
             actions.push('restart');
           }),
+          recoverReset: vi.fn(async () => {
+            actions.push('recover reset');
+            return true;
+          }),
           refreshAccount: vi.fn(async () => {
             actions.push('refresh account');
           }),
@@ -206,13 +210,21 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
       wrapper.reset!({ deadlineAt: Date.now() + 1_000 })
     ).rejects.toThrow(/still pending/);
     await expect(session.restart!()).rejects.toThrow(/still pending/);
+    await expect(
+      session.recoverReset!(new Error('unclean'), Date.now() + 1_000)
+    ).rejects.toThrow(/still pending/);
     expect(actions).not.toContain('reset');
     expect(actions).not.toContain('restart');
+    expect(actions).not.toContain('recover reset');
     rejectMethod = undefined;
     await wrapper.reset!({ deadlineAt: Date.now() + 1_000 });
     await session.restart!();
+    await expect(
+      session.recoverReset!(new Error('unclean'), Date.now() + 1_000)
+    ).resolves.toBe(true);
     expect(actions).toContain('reset');
     expect(actions).toContain('restart');
+    expect(actions).toContain('recover reset');
     expect(actions.filter((a) => a === 'refresh account')).toHaveLength(1);
     await wrapper.handleHitl({ deadlineAt: Date.now() + 1_000 });
     expect(base.handleHitl).not.toHaveBeenCalled();

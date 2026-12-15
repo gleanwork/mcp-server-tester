@@ -517,9 +517,11 @@ async function desktopAdapter(
     // On Linux, a reset that fails once (accessibility_scan_timeout on a
     // slow desktop) would otherwise skip every later case in the batch.
     // macOS already falls back to restarting the app. Recovery uses the
-    // image's MST_DESKTOP_RESTART limit, then leaves time to verify.
+    // image's MST_DESKTOP_RESTART limit, then leaves time to verify. A
+    // first-party session restarts Claude once when its reset found Claude
+    // unclean, after the failed case's task is proven over.
     ...(linux ? { resetRetryDelaysMs: RESET_RETRY_DELAYS_MS } : {}),
-    ...(linux && !firstParty
+    ...(linux
       ? {
           async recoverReset(
             session: CoworkSession,
