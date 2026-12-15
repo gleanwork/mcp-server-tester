@@ -271,9 +271,14 @@ one set of settings in all its batches, and gets a controller with the same
 protocol. The shards of a round share one connector configuration: the first to
 prepare applies it, the others join it, and the last to restore puts the account
 back. Each shard's tasks are its own in the journal. A shard lost while it holds
-the account keeps the account and the journal for Cowork recovery. Call
-`pool.close()` after every shard closed or disconnected; it rejects when it
-keeps the lease and journal
+the account keeps the account and the journal for Cowork recovery, until the
+runner fences it: after `disconnect()`, once the runner has destroyed the
+shard's machine, `fence()` ends the shard's task from claude.ai, proves it
+complete and gives the account back, so the round goes on. It rejects, still
+retaining, when it can't prove the task complete
+([ADR 0021](./adr/0021-a-lost-shard-is-fenced-then-settled.md)). Call
+`pool.close()` after every shard closed, disconnected or was fenced; it rejects
+when it keeps the lease and journal
 ([ADR 0019](./adr/0019-a-run-can-collect-one-variant-at-a-time.md)).
 
 The plugin relays only the fixed `mst.cowork-cloud-control/v1` protocol over its

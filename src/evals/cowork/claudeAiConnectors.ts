@@ -265,7 +265,7 @@ export interface CloudConnectorIO {
 }
 
 /** How long after a task began a submit would have shown its session. */
-const UNBOUND_TASK_GRACE_MS = 60_000;
+export const UNBOUND_TASK_GRACE_MS = 60_000;
 
 const PermissionPatchSchema = z.record(z.string(), z.boolean().nullable());
 const CloudSessionIdSchema = z.string().regex(/^cse_[0-9A-Za-z_]+$/);

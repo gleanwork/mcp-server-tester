@@ -3554,6 +3554,102 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
         await expect(stat(leasePath())).resolves.toBeDefined();
       });
 
+      it('fences a lost holding shard: proves its task complete, and the round goes on and restores', async () => {
+        const { pool, shard } = await openPool();
+        const a = shard(shardBundle(0));
+        const b = shard(shardBundle(1));
+        await a.call({ method: 'prepare' });
+        await b.call({ method: 'prepare' });
+        await a.call({ method: 'beginTask', prompt: PROMPTS[0]! });
+        addSession('cse_a', PROMPTS[0]!);
+        expect(
+          (await a.call({ method: 'bindTask', sessionId: 'cse_a' })).ok
+        ).toBe(true);
+        await drive(a.control.disconnect());
+        expect(
+          Object.values(
+            ((await saved()).tasks ?? {}) as Record<string, unknown>
+          )
+        ).toHaveLength(1);
+        // Its rerun on a new machine can't join while the lost shard holds.
+        const rerun = shard(shardBundle(0));
+        expect((await rerun.call({ method: 'prepare' })).ok).toBe(false);
+
+        await drive(a.control.fence!());
+        // Its task is proved complete: only b's holds the account now.
+        expect(
+          Object.values(
+            ((await saved()).tasks ?? {}) as Record<string, unknown>
+          )
+        ).toEqual([]);
+        expect((await rerun.call({ method: 'prepare' })).ok).toBe(true);
+        expect((await b.call({ method: 'restore' })).ok).toBe(true);
+        // The rerun still holds the round's settings.
+        expect(account.permissions).not.toEqual(account.original);
+        expect((await rerun.call({ method: 'restore' })).ok).toBe(true);
+        expect(account.permissions).toEqual(account.original);
+        await drive(b.control.close());
+        await drive(rerun.control.close());
+        await drive(pool.close());
+        await expect(stat(journal())).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        await expect(stat(leasePath())).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      });
+
+      it('fences the last holder: an unbound task that never reached claude.ai, then restores', async () => {
+        const { pool, shard } = await openPool();
+        const a = shard(shardBundle(0));
+        await a.call({ method: 'prepare' });
+        await a.call({ method: 'beginTask', prompt: PROMPTS[0]! });
+        await drive(a.control.disconnect());
+        await drive(a.control.fence!());
+        expect(account.permissions).toEqual(account.original);
+        // A later round prepares again.
+        const next = shard(shardBundle(1, 'claude-other'));
+        expect((await next.call({ method: 'prepare' })).ok).toBe(true);
+        expect((await next.call({ method: 'restore' })).ok).toBe(true);
+        await drive(next.control.close());
+        await drive(pool.close());
+      });
+
+      it("keeps retaining when a fenced shard's task can't be proved complete", async () => {
+        const { pool, shard } = await openPool();
+        const a = shard(shardBundle(0));
+        const b = shard(shardBundle(1));
+        await a.call({ method: 'prepare' });
+        await b.call({ method: 'prepare' });
+        await a.call({ method: 'beginTask', prompt: PROMPTS[0]! });
+        // Two sessions for its prompt: either could be its task.
+        addSession('cse_one', PROMPTS[0]!);
+        addSession('cse_two', PROMPTS[0]!);
+        await drive(a.control.disconnect());
+        await expect(drive(a.control.fence!())).rejects.toThrow(
+          /2 session\(s\) started since it began/
+        );
+        expect((await b.call({ method: 'restore' })).ok).toBe(true);
+        expect(account.permissions).not.toEqual(account.original);
+        const c = shard(shardBundle(1));
+        expect((await c.call({ method: 'prepare' })).ok).toBe(false);
+        await drive(c.control.close());
+        await drive(b.control.close());
+        await expect(drive(pool.close())).rejects.toThrow(/retained/);
+        await expect(stat(journal())).resolves.toBeDefined();
+      });
+
+      it('fences only a disconnected shard', async () => {
+        const { shard } = await openPool();
+        const a = shard(shardBundle(0));
+        await a.call({ method: 'prepare' });
+        await expect(drive(a.control.fence!())).rejects.toThrow(
+          /Only a disconnected shard/
+        );
+        expect((await a.call({ method: 'restore' })).ok).toBe(true);
+        await drive(a.control.close());
+      });
+
       it("refuses a shard of many whose batches don't share one set of settings", async () => {
         const { shard } = await openPool();
         const input = shardBundle(0);

@@ -25,6 +25,7 @@ import {
 import {
   CloudConnectorsSchema,
   configureCloudConnectors,
+  UNBOUND_TASK_GRACE_MS,
   verifyCloudConnectorEvents,
   type CloudPermissionState,
 } from './claudeAiConnectors.js';
@@ -88,6 +89,14 @@ export interface CoworkAccountControl {
   dispatch(request: unknown): Promise<CoworkCloudControlResponse>;
   /** Lost relay never implies completion. Releases only a provably unused lease. */
   disconnect(): Promise<void>;
+  /**
+   * After `disconnect`, once the caller has destroyed the shard's machine
+   * (its desktop and staged account session are gone, so it can submit
+   * nothing more): settles what the lost shard left and gives the account
+   * back, so the run's other shards go on. Throws, still retaining, when its
+   * task can't be proved complete. Pool shards only.
+   */
+  fence?(): Promise<void>;
   /** An account transaction requires verified restoration before lease release. */
   close(): Promise<void>;
 }
@@ -97,8 +106,9 @@ export interface CoworkAccountControl {
  * hold the account at once share one connector configuration: the first to
  * prepare a batch applies it, later ones with the same settings join it, and
  * the last to restore puts the account back. A shard whose relay is lost
- * while it holds the account keeps holding it, so nothing restores until
- * the existing Cowork recovery has run.
+ * while it holds the account keeps holding it, so nothing restores, until
+ * it is fenced (its machine destroyed, its task settled) or the existing
+ * Cowork recovery has run.
  */
 export interface CoworkAccountPool {
   /** A controller for one shard, authorized by its actual bundle. */
@@ -269,8 +279,12 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
     return result;
   }
   let poolClosed = false;
-  // A shard lost or failed while holding source state: nothing restores.
-  let retained = false;
+  // Shards lost or failed while holding source state: nothing restores until
+  // each is fenced.
+  const retaining = new Set<number>();
+  // A restore left the account part-way: nothing restores again.
+  let restoreFailed = false;
+  const retained = () => retaining.size > 0 || restoreFailed;
   // The configuration the holding shards share, while any holds it.
   let shared:
     | {
@@ -351,7 +365,7 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
           await shared.configuration.restore();
         } catch (error) {
           // No shard joins an account its restore left part-way.
-          retained = true;
+          restoreFailed = true;
           throw error;
         }
         // A verified restore settles what the transaction left uncertain: a
@@ -392,7 +406,7 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
           const batch = batches[nextBatch];
           if (!batch) throw new Error('No authorized batch remains.');
           if (shared) {
-            if (retained)
+            if (retained())
               throw new Error(
                 "A lost shard's source recovery state is retained; no shard prepares again before Cowork recovery."
               );
@@ -402,7 +416,7 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
               );
             shared.holders.add(shardId);
           } else {
-            if (retained || (await journalExists()))
+            if (retained() || (await journalExists()))
               throw new Error(
                 'Restore the previous batch before preparing another.'
               );
@@ -678,8 +692,37 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
             currentTask !== undefined ||
             (!named &&
               (retainSourceState || (await journalExists().catch(() => true))));
-          if (retain) retained = true;
+          if (retain) retaining.add(shardId);
           else closed = true;
+        });
+      },
+      async fence() {
+        // Outside the queue, so the other shards' calls don't wait on it: an
+        // unbound task's session takes up to this long to show on claude.ai.
+        const unbound =
+          currentTask && !currentTask.sessionId
+            ? currentTask.startedAt
+            : undefined;
+        if (unbound !== undefined) {
+          const wait = unbound + UNBOUND_TASK_GRACE_MS - Date.now();
+          if (wait > 0)
+            await new Promise((resolve) => setTimeout(resolve, wait));
+        }
+        await exclusive(async () => {
+          if (closed) return;
+          if (!lost)
+            throw new Error(
+              'Only a disconnected shard is fenced; close a connected one.'
+            );
+          if (holds && shared) {
+            // Ends the task from claude.ai if it still runs, then proves it
+            // complete: no desktop is left to end it.
+            await finishTask(true);
+            currentTask = undefined;
+            await leave();
+          }
+          retaining.delete(shardId);
+          closed = true;
         });
       },
       async close() {
@@ -700,7 +743,7 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
             closed = true;
           } catch (error) {
             lost = true;
-            retained = true;
+            retaining.add(shardId);
             throw error;
           }
         });
@@ -715,7 +758,7 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
         if (poolClosed) return;
         poolClosed = true;
         const keep =
-          retained ||
+          retained() ||
           shared !== undefined ||
           (await journalExists().catch(() => true));
         await release(keep);
@@ -733,7 +776,7 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
         if (poolClosed) return;
         const keep =
           retainSourceState ||
-          retained ||
+          retained() ||
           shared !== undefined ||
           (await journalExists().catch(() => true));
         await release(keep);

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { gradeRun, runEval } from './runEval.js';
+import { gradeRun, runEval, savedRunOf } from './runEval.js';
 import { ClientUnavailableError } from './clientUnavailable.js';
 import { resetPluginsForTests } from '../plugins/extensions.js';
 import type { Plugin } from '../plugins/plugin.js';
@@ -124,7 +124,8 @@ async function fixture(
   return {
     state,
     outputDir,
-    run: (options: { grade?: false } = {}) => runEval({ ...base, ...options }),
+    run: (options: { grade?: false; results?: string } = {}) =>
+      runEval({ ...base, ...options }),
     regrade: (run: string) => gradeRun({ ...base, run }),
     async runDirectory() {
       const [id] = await fs.readdir(runsDir);
@@ -219,6 +220,34 @@ describe('a run that meets failures', () => {
     expect(console.warn).not.toHaveBeenCalledWith(
       expect.stringContaining('sk-SECRET123')
     );
+  });
+
+  it('saves a failed run to its result store too, and names it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let batches = 0;
+    const f = await fixture(async (requests) => {
+      batches += 1;
+      if (batches === 2) throw new Error('invalid client option: model');
+      return requests.map(ok);
+    });
+    const store = path.join(f.outputDir, '..', 'store');
+    const error: unknown = await f.run({ results: `file:${store}` }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    expect(String(error)).toContain('invalid client option: model');
+    const runDirectory = await f.runDirectory();
+    expect(savedRunOf(error)).toBe(runDirectory);
+    // Its machine may not outlive it: the store has what came back.
+    const stored = (await fs.readdir(store, { recursive: true })).filter(
+      (file) =>
+        file.endsWith(`${path.basename(runDirectory)}${path.sep}run.json`)
+    );
+    expect(stored).toHaveLength(1);
+    const run = JSON.parse(
+      await fs.readFile(path.join(store, stored[0]!), 'utf8')
+    ) as { phases: unknown };
+    expect(run.phases).toEqual({ collect: 'failed', grade: 'partial' });
   });
 
   it('stops on any other client error, keeping the variants that finished', async () => {
