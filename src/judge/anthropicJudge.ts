@@ -40,7 +40,8 @@ interface AnthropicSdk {
 /** Loads the optional `@anthropic-ai/sdk` package, or throws naming how to install it. */
 export function loadAnthropicSdk(): Promise<AnthropicSdk> {
   return loadJudgeSdk<AnthropicSdk>(
-    // @ts-expect-error - optional: npm install @anthropic-ai/sdk
+    // Optional: npm install @anthropic-ai/sdk. It type-checks here because the
+    // Claude Agent SDK, a dev dependency, depends on it.
     () => import('@anthropic-ai/sdk'),
     'Anthropic',
     '@anthropic-ai/sdk'
