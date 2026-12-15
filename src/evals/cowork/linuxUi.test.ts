@@ -25,6 +25,7 @@ function transport(): DesktopUi {
     activate: vi.fn(async () => {}),
     reveal: vi.fn(async () => {}),
     enterText: vi.fn(async () => {}),
+    clearText: vi.fn(async () => {}),
     openLink: vi.fn(async () => {}),
     close: vi.fn(),
   };
@@ -40,11 +41,13 @@ describe('coworkUi', () => {
     await ui.activate(node);
     await ui.reveal(node);
     await ui.paste(node, 'a prompt');
+    await ui.clear(node);
     await ui.close();
 
     expect(desktop.activate).toHaveBeenCalledExactlyOnceWith(node);
     expect(desktop.reveal).toHaveBeenCalledExactlyOnceWith(node);
     expect(desktop.enterText).toHaveBeenCalledExactlyOnceWith(node, 'a prompt');
+    expect(desktop.clearText).toHaveBeenCalledExactlyOnceWith(node);
     expect(desktop.close).toHaveBeenCalledOnce();
     expect(desktop.openLink).not.toHaveBeenCalled();
   });

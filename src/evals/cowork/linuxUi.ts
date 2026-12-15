@@ -20,6 +20,8 @@ export interface LinuxUi {
   reveal(node: LinuxUiNode): Promise<void>;
   /** One paste of `text` into the entry. The driver verifies the result. */
   paste(node: LinuxUiNode, text: string): Promise<void>;
+  /** Empties the entry, once. Never sends. The driver verifies the result. */
+  clear(node: LinuxUiNode): Promise<void>;
   /**
    * Open a new task the way the app's own New does: claude.ai's new-conversation
    * page, which is unified Claude (chat and Cowork in one composer) when the
@@ -108,6 +110,7 @@ export function coworkUi(ui: DesktopUi): LinuxUi {
     activate: (node) => ui.activate(node),
     reveal: (node) => ui.reveal(node),
     paste: (node, text) => ui.enterText(node, text),
+    clear: (node) => ui.clearText(node),
     async openCowork() {
       await ui.openLink('claude://claude.ai/new', 'open_cowork_failed');
     },

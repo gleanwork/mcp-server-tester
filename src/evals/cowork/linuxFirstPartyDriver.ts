@@ -88,6 +88,13 @@ const SIDEBAR_ROLES = ['landmark', 'panel', 'navigation'];
 const MAX_SKIPS = 6;
 /** Time for a skipped page to leave the screen before Skip is pressed again. */
 const SKIP_SETTLE_MS = 1_500;
+/**
+ * Time for Claude to take the prompt after Send: it empties the composer at
+ * once. A press it never took leaves the whole prompt there.
+ */
+const SEND_TAKEN_MS = 20_000;
+/** Scans while waiting for Send to be taken, spaced to spare the bus. */
+const SEND_SCAN_INTERVAL_MS = 1_000;
 const TEXT_ROLES = ['static', 'text', 'label', 'paragraph', 'heading'];
 const OPTION_ROLES = [
   'radio button',
@@ -535,7 +542,47 @@ class FirstPartyDriver {
         return null;
       }
     );
+    const unsent = await this.unsentDraft(tail);
+    if (unsent) {
+      // Claude never took the press. Its draft outlives a reset and a
+      // restart, so every later case would find the composer full. Clear
+      // MST's own unsent prompt and fail this case; never press Send again.
+      await this.action(() => this.ui.clear(unsent)).catch(() => {});
+      throw new DriverFailure('submission_not_taken');
+    }
     return this.receipt('submitted');
+  }
+
+  /**
+   * The composer, when it shows the whole prompt on every scan for
+   * SEND_TAKEN_MS after Send. Anything else, including a scan that fails or
+   * the call's deadline, is not proof: session binding decides, as before.
+   */
+  async unsentDraft(tail: string): Promise<LinuxUiNode | undefined> {
+    const until = Date.now() + SEND_TAKEN_MS;
+    if (until > this.deadlineAt) return undefined;
+    let entry: LinuxUiNode | undefined;
+    for (;;) {
+      try {
+        const nodes = await this.bounded(() => this.ui.snapshot());
+        if (controls(nodes, ['Stop response', 'Stop task']).length)
+          return undefined;
+        const entries = controls(nodes, [COMPOSER], ['entry']);
+        if (entries.length !== 1) return undefined;
+        entry = entries[0]!;
+        const text = await this.bounded(() => this.ui.readText(entry!));
+        if (!normalized(text).endsWith(tail)) return undefined;
+      } catch {
+        return undefined;
+      }
+      if (Date.now() >= until) return entry;
+      await new Promise<void>((resolve) =>
+        setTimeout(
+          resolve,
+          Math.max(0, Math.min(SEND_SCAN_INTERVAL_MS, until - Date.now()))
+        )
+      );
+    }
   }
 
   async hitl(approveWrites: boolean): Promise<LinuxDriverReceipt> {

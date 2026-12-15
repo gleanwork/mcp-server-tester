@@ -32,6 +32,7 @@ const connect = vi.fn(
     activate: async () => {},
     reveal: async () => {},
     enterText: async () => {},
+    clearText: async () => {},
     openLink: async () => {},
     close: () => {
       closed.push(`${automation}:${app}`);
@@ -138,6 +139,7 @@ describe('mst desktop snapshot', () => {
         activate: async () => {},
         reveal: async () => {},
         enterText: async () => {},
+        clearText: async () => {},
         openLink: async () => {},
         close: () => {
           closed.push('failing');

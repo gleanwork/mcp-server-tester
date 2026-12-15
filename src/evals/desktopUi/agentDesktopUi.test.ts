@@ -332,6 +332,47 @@ describe('entering text', () => {
 });
 
 describe('actions and links', () => {
+  it('clears by setting an empty value by default', async () => {
+    const desktop = fake();
+    const ui = agentDesktopUi(desktop, host);
+    await ui.clearText(await composer(ui));
+    expect(desktop.setValue).toHaveBeenCalledExactlyOnceWith('@s1:e1', '');
+    expect(desktop.press).not.toHaveBeenCalled();
+  });
+
+  it('clears a pasting host by focus, select all and one BackSpace, never Return', async () => {
+    const desktop = fake();
+    const ui = agentDesktopUi(desktop, { ...host, textEntry: 'paste' });
+    await ui.clearText(await composer(ui));
+    expect(desktop.focus).toHaveBeenCalledExactlyOnceWith('@s1:e1');
+    expect(desktop.press.mock.calls).toEqual([['ctrl+a'], ['backspace']]);
+    expect(desktop.setValue).not.toHaveBeenCalled();
+  });
+
+  it('sends no key when the focus fails, and reports a failed key as uncertain', async () => {
+    const unfocused = fake();
+    unfocused.focus.mockRejectedValue(new AgentDesktopError('ACTION_FAILED'));
+    const ui = agentDesktopUi(unfocused, { ...host, textEntry: 'paste' });
+    await expect(ui.clearText(await composer(ui))).rejects.toEqual(
+      new DesktopUiError('composer_not_focused')
+    );
+    expect(unfocused.press).not.toHaveBeenCalled();
+
+    const keyless = fake();
+    keyless.press.mockRejectedValue(new AgentDesktopError('TIMEOUT'));
+    const pasting = agentDesktopUi(keyless, { ...host, textEntry: 'paste' });
+    await expect(pasting.clearText(await composer(pasting))).rejects.toEqual(
+      new DesktopUiError('action_acknowledgement_uncertain')
+    );
+
+    const unset = fake();
+    unset.setValue.mockRejectedValue(new AgentDesktopError('TIMEOUT'));
+    const setting = agentDesktopUi(unset, host);
+    await expect(setting.clearText(await composer(setting))).rejects.toEqual(
+      new DesktopUiError('action_acknowledgement_uncertain')
+    );
+  });
+
   it('clicks, scrolls to and opens through the desktop and the host', async () => {
     const desktop = fake();
     const ui = agentDesktopUi(desktop, host);
