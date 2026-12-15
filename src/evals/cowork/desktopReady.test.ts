@@ -107,6 +107,25 @@ describe('desktopReady', () => {
     expect(desktop.pressed).toEqual(['Continue']);
   });
 
+  it('presses Continue on the newer "custom gateway" wording of the notice', async () => {
+    // Observed on Linux Claude Desktop in MST 2.0.0-rc.7's Cowork image
+    // (December 2026): the notice no longer says "inference".
+    const desktop = new FakeDesktop();
+    const notice = [
+      node('heading', 'Welcome to Claude'),
+      node(
+        'static',
+        'Your organization has set up Claude to run through a custom gateway. No Claude.ai account needed.'
+      ),
+      node('button', 'Continue'),
+    ];
+    desktop.screen = () => (desktop.time < 3000 ? notice : [PROMPT]);
+    await expect(
+      desktopReady(desktop, desktop.options())
+    ).resolves.toBeUndefined();
+    expect(desktop.pressed).toEqual(['Continue']);
+  });
+
   it('presses Continue when a signed-out launch shows the prompt before the gateway notice', async () => {
     // Observed on Linux Claude Desktop 18.35363.2: a signed-out launch shows
     // the new-task screen for under a second, then the gateway notice.
@@ -222,6 +241,68 @@ describe('desktopReady', () => {
       "Cowork's VM wasn't ready within 20 s (its log last said: booting)"
     );
     expect(desktop.pressed).toEqual(['Start task']);
+  });
+
+  it('continues past a gateway notice that replaces the prompt, then starts the warm-up task', async () => {
+    const desktop = new FakeDesktop();
+    const notice = [
+      node('label', 'This app uses a custom inference gateway'),
+      node('button', 'Continue'),
+    ];
+    let continued = false;
+    const press = desktop.press.bind(desktop);
+    desktop.press = async (target) => {
+      continued ||= target.name === 'Continue';
+      return press(target);
+    };
+    // The prompt shows first; the notice covers it once the warm-up begins.
+    desktop.screen = () =>
+      desktop.opened.length === 0
+        ? [PROMPT]
+        : continued
+          ? [PROMPT, START]
+          : notice;
+    desktop.onStart = () => '[Keepalive] Starting\n';
+    await expect(
+      desktopReady(desktop, desktop.options({ warmVm: true }))
+    ).resolves.toBeUndefined();
+    expect(desktop.pressed).toEqual(['Continue', 'Start task']);
+    expect(desktop.opened).toEqual([
+      'claude://claude.ai/new?q=Reply%20with%20OK.',
+      'claude://claude.ai/new?q=Reply%20with%20OK.',
+      'claude://claude.ai/new',
+    ]);
+  });
+
+  it('stops continuing past a gateway notice that keeps coming back', async () => {
+    const desktop = new FakeDesktop();
+    desktop.screen = () =>
+      desktop.opened.length === 0
+        ? [PROMPT]
+        : [
+            node('label', 'This app uses a custom inference gateway'),
+            node('button', 'Continue'),
+          ];
+    await expect(
+      desktopReady(desktop, desktop.options({ warmVm: true }))
+    ).resolves.toBe("the warm-up task couldn't be started");
+    expect(desktop.pressed).toEqual(['Continue', 'Continue', 'Continue']);
+  });
+
+  it('never presses a Start task on the bus behind a gateway notice', async () => {
+    const desktop = new FakeDesktop();
+    desktop.screen = () =>
+      desktop.opened.length === 0
+        ? [PROMPT]
+        : [
+            node('label', 'This app uses a custom inference gateway'),
+            node('button', 'Continue'),
+            START,
+          ];
+    await expect(
+      desktopReady(desktop, desktop.options({ warmVm: true }))
+    ).resolves.toBe("the warm-up task couldn't be started");
+    expect(desktop.pressed).toEqual(['Continue', 'Continue', 'Continue']);
   });
 
   it('reports a warm-up task that could not start', async () => {
