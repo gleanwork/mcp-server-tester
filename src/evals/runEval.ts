@@ -573,7 +573,7 @@ function assertCaseClients(
   variants: EvalVariant[],
   datasets: EvalDataset[],
   os: NodeJS.Platform | undefined,
-  runner: string
+  runner: string | undefined
 ): void {
   for (const variant of variants) {
     const rawVariant = rawConfig.variants?.find(
@@ -599,7 +599,7 @@ function assertCaseClients(
           concurrency: evalConfig.concurrency,
           context,
           os,
-          runner,
+          ...(runner !== undefined ? { runner } : {}),
         });
         variantClient ??= parseClientConfig(declaration, rawConfig);
         assertCaseUsesVariantClient(variantClient, caseClient, context);
@@ -2011,12 +2011,19 @@ async function evaluate(
   // options it can't use fail now. Otherwise the worker checks its own. A
   // regrade runs no client, so its transcripts' OS doesn't matter.
   const trialOS = regrade ? undefined : runnerOS(resolvedRunner.name);
+  // Nor does the runner it grades in: a client's limits on where it runs
+  // (first-party Cowork's, say) don't apply to grading its transcripts.
+  const trialRunner = regrade ? undefined : resolvedRunner.name;
   evalConfig = validateEvalConfig(
     {
       ...evalConfig,
       client: evalConfig.client ?? DEFAULT_CLIENT,
     },
-    { namespaces, os: trialOS, runner: resolvedRunner.name }
+    {
+      namespaces,
+      os: trialOS,
+      ...(trialRunner !== undefined ? { runner: trialRunner } : {}),
+    }
   );
   const { definition: _definition, ...runner } = resolvedRunner;
   const onMachines = runner.name !== LOCAL_RUNNER;
@@ -2138,7 +2145,7 @@ async function evaluate(
       variants,
       loaded,
       trialOS,
-      runner.name
+      trialRunner
     );
     return {
       evalConfig,
@@ -2394,7 +2401,7 @@ async function evaluate(
       variants,
       canonicalDatasets.map(({ dataset }) => dataset),
       trialOS,
-      runner.name
+      trialRunner
     );
 
     // What a variant's cases are, with no side effects: its config, and its
