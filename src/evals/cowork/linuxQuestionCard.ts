@@ -8,22 +8,27 @@ import type { LinuxUiNode } from './linuxUi.js';
 
 const COMPOSER = 'Write your prompt to Claude';
 const TEXT_ROLES = ['static', 'text', 'label', 'paragraph', 'heading'];
-const OPTION_ROLES = [
-  'radio button',
-  'check box',
-  'checkbox',
-  'toggle button',
-  'button',
-];
-const ADVANCE = /^(?:Submit|Send|Next|Continue)(?: answers?)?$/i;
+/** The roles of a card's options when they aren't plain buttons. */
+const CHOICE_ROLES = ['radio button', 'check box', 'checkbox', 'toggle button'];
+const ADVANCE = /^(?:Submit|Send|Next|Continue)(?: (?:answers?|question))?$/i;
 /** Claude's heading over an open question card. */
 const QUESTION_HEADING = /^Claude asked you a question$/i;
-/** A question card's own navigation, never one of its options. */
+/**
+ * A question card's own controls, never one of its options, by whole name:
+ * an option may start with one of these words ("Continue with a quick
+ * summary"). Desktop 19's card has a Minimize button before its options,
+ * which folds the card away.
+ */
 const QUESTION_NAVIGATION =
-  /^(?:Skip|Back|Previous|Next|Submit|Send|Continue|Something else|Dismiss|Close)(?:\b|$)/i;
+  /^(?:Skip|Back|Previous(?: question)?|Next(?: question)?|Submit(?: answers?)?|Send|Continue|Something else|Dismiss|Close|Minimize|Maximize|Restore|Expand|Collapse)$/i;
 
 function normalized(text: string): string {
   return text.trim().replace(/\s+/gu, ' ');
+}
+
+/** A control's name without a trailing keyboard-shortcut digit. */
+function label(node: LinuxUiNode): string {
+  return normalized(node.name).replace(/ [0-9]$/, '');
 }
 
 /**
@@ -55,31 +60,37 @@ export function questionCard(
 /**
  * The control that moves an open question on: its first option (scrolled
  * into view first when off screen), or the card's one Submit/Next once that
- * option is checked. Undefined when the card shows no option yet.
+ * option is checked (into view first too). The first option is the card's
+ * first radio, check or toggle control, whatever it says; a card without
+ * those has plain-button options, and its first button that isn't one of the
+ * card's own controls is the first option. Undefined when the card shows no option yet, or its
+ * first option can't be pressed yet: a later pass looks again, and never
+ * presses the second option instead.
  */
 export function questionAction(
   card: readonly LinuxUiNode[]
 ): { node: LinuxUiNode; kind: 'option' | 'advance' | 'reveal' } | undefined {
-  const first = card.find(
-    (node) =>
-      node.visible &&
-      node.enabled &&
-      OPTION_ROLES.includes(node.role) &&
-      normalized(node.name) !== '' &&
-      !QUESTION_NAVIGATION.test(normalized(node.name))
-  );
-  if (!first) return undefined;
-  if (!first.showing) return { node: first, kind: 'reveal' };
-  if (!first.selected) return { node: first, kind: 'option' };
+  const named = card.filter((node) => node.visible && label(node) !== '');
+  const first =
+    named.find((node) => CHOICE_ROLES.includes(node.role)) ??
+    named.find(
+      (node) => node.role === 'button' && !QUESTION_NAVIGATION.test(label(node))
+    );
+  if (!first || !first.enabled) return undefined;
+  // Once checked, it stays checked out of view: revealing the advance
+  // control may scroll it away.
+  if (!first.selected)
+    return { node: first, kind: first.showing ? 'option' : 'reveal' };
   const advance = card.filter(
     (node) =>
       node.visible &&
-      node.showing &&
       node.enabled &&
       node.role === 'button' &&
-      ADVANCE.test(node.name.replace(/ [0-9]$/, '').trim())
+      ADVANCE.test(label(node))
   );
-  return advance.length === 1
+  if (advance.length !== 1) return undefined;
+  // A long card can scroll it out of view.
+  return advance[0]!.showing
     ? { node: advance[0]!, kind: 'advance' }
-    : undefined;
+    : { node: advance[0]!, kind: 'reveal' };
 }
