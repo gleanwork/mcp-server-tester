@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { batchFailure } from '../prepareClientBatch.js';
 import type { ClientRunResult } from '../evalFrameworkTypes.js';
 import { infrastructureEnding } from '../trialEnding.js';
-import { holdsUnsentTrial, isUnsentTrial } from './unsentTrials.js';
+import {
+  holdsUnsentTrial,
+  isUnsentTrial,
+  mayRunAgain,
+} from './unsentTrials.js';
+import { writeShardBundle } from './protocol.js';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -73,6 +78,54 @@ describe('isUnsentTrial', () => {
         ...unavailable,
         ending: infrastructureEnding('client-app', 'no', false),
       })
+    ).toBe(false);
+  });
+});
+
+describe('mayRunAgain', () => {
+  async function shard(
+    results: Record<string, ClientRunResult | string>,
+    requests = 2
+  ) {
+    const resultsDirectory = await resultsDir(results);
+    const bundleDir = path.join(resultsDirectory, 'bundle');
+    await writeShardBundle(bundleDir, {
+      runId: 'run',
+      shard: { index: 0, count: 1 },
+      mst: '0.0.0',
+      plugins: [],
+      evalConfig: { name: 'e' } as never,
+      tokenServers: [],
+      batches: [
+        {
+          variant: { name: 'v' },
+          requests: Array.from({ length: requests }, (_, i) => ({
+            caseId: `c${i}`,
+            trial: 0,
+            config: { type: 'api' },
+            input: { prompt: 'p', servers: [] },
+          })),
+        },
+      ],
+    });
+    return { bundleDir, resultsDir: resultsDirectory };
+  }
+
+  it('is true for an unsent trial, or a request with no result', async () => {
+    expect(
+      await mayRunAgain(
+        await shard({ '0/0.json': answered, '0/1.json': unavailable })
+      )
+    ).toBe(true);
+    // The worker died before the second trial.
+    expect(await mayRunAgain(await shard({ '0/0.json': answered }))).toBe(true);
+  });
+
+  it('is false when every request has a result that was sent', async () => {
+    expect(
+      await mayRunAgain(
+        await shard({ '0/0.json': answered, '0/1.json': notReady })
+      )
     ).toBe(false);
   });
 });

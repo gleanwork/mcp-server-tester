@@ -36,7 +36,7 @@ import {
 } from '../desktopUi/automation.js';
 import { machineRunner } from './channel.js';
 import { readShardBundle } from './protocol.js';
-import { holdsUnsentTrial } from './unsentTrials.js';
+import { mayRunAgain } from './unsentTrials.js';
 import { stageInstalledPackage } from './installedPackage.js';
 import {
   formatMemory,
@@ -1402,11 +1402,10 @@ function openDocker(
         async dispose({ keep }) {
           return (disposing ??= (async () => {
             // The shard's results are copied back before its machine goes.
-            // Trials it never sent run next on a new container (ADR 0018).
+            // Trials it never sent run next on a new container (ADR 0018),
+            // including those a worker that died never reached.
             const rerun =
-              !retry &&
-              !signal.aborted &&
-              (await holdsUnsentTrial(shard.resultsDir));
+              !retry && !signal.aborted && (await mayRunAgain(shard));
             try {
               stopRefresh();
               try {

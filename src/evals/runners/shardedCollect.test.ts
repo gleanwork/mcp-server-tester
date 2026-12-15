@@ -81,7 +81,8 @@ function fakeRunner(runShard: Runner['runShard'], shards = 1): ResolvedRunner {
 async function collect(
   runner: ResolvedRunner,
   caseIds: string[],
-  onResult?: CollectInRunnerOptions['onResult']
+  onResult?: CollectInRunnerOptions['onResult'],
+  log?: string[]
 ) {
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mst-gather-'));
   dirs.push(workDir);
@@ -91,6 +92,7 @@ async function collect(
     evalConfig: { name: 'gather' } as EvalConfig,
     plugins: [],
     onResult,
+    ...(log ? { log: (line: string) => log.push(line) } : {}),
     groups: [
       {
         variant: { name: 'baseline' },
@@ -525,7 +527,8 @@ describe('collectInRunner', () => {
       shard: ShardSpec,
       events: Parameters<Runner['runShard']>[1],
       reply: (caseId: string) => {
-        result: ClientRunResult;
+        /** None: the worker died before it saved one. */
+        result?: ClientRunResult;
         acquire?: boolean;
       }
     ) {
@@ -539,6 +542,7 @@ describe('collectInRunner', () => {
           };
           const { result, acquire } = reply(request.caseId);
           if (acquire) await events.acquire?.(key);
+          if (!result) continue;
           const relative = `${b}/${i}.json`;
           await fs.mkdir(path.join(shard.resultsDir, String(b)), {
             recursive: true,
@@ -647,6 +651,87 @@ describe('collectInRunner', () => {
       expect(log).toContain(
         'shard 1/1: 2 trial(s) were never sent; running them on a new machine'
       );
+    });
+
+    it('runs the trials a worker that died never asked to start on a new machine', async () => {
+      const runs: Array<{ attempt?: number; cases: string[] }> = [];
+      const log: string[] = [];
+      const gathered = await collect(
+        fakeRunner(async (shard, events) => {
+          events.progress({
+            type: 'hello',
+            mst: '9.9.9',
+            client: 'cowork',
+          });
+          if (shard.attempt === 2) {
+            runs.push({
+              attempt: 2,
+              cases: await answer(shard, events, (caseId) => ({
+                result: { finalText: `answered ${caseId}`, events: [] },
+                acquire: true,
+              })),
+            });
+            return { ...ok, collected: 2 };
+          }
+          runs.push({
+            cases: await answer(shard, events, (caseId) =>
+              caseId === 'a'
+                ? {
+                    result: { finalText: 'answered a', events: [] },
+                    acquire: true,
+                  }
+                : // In flight when the machine went: it may have reached the client.
+                  caseId === 'b'
+                  ? { acquire: true }
+                  : {}
+            ),
+          });
+          return {
+            ok: false,
+            reason: 'The worker exited (code 255) before it finished.',
+            collected: 1,
+            infra: 0,
+            cancelled: false,
+          };
+        }),
+        ['a', 'b', 'c', 'd'],
+        undefined,
+        log
+      );
+      expect(runs).toEqual([
+        { cases: ['a', 'b', 'c', 'd'] },
+        { attempt: 2, cases: ['c', 'd'] },
+      ]);
+      const result = (caseId: string) =>
+        gathered.result({ variant: 'baseline', caseId, trial: 0 });
+      expect(result('c').finalText).toBe('answered c');
+      expect(result('d').finalText).toBe('answered d');
+      expect(result('b').diagnostics).toEqual({ failureKind: 'missing' });
+      expect(log).toContain(
+        'shard 1/1: 2 trial(s) were never sent; running them on a new machine'
+      );
+    });
+
+    it("doesn't run a shard again whose worker never started", async () => {
+      let calls = 0;
+      const gathered = await collect(
+        fakeRunner(async () => {
+          calls += 1;
+          return {
+            ok: false,
+            reason: "The shard's machine couldn't be created.",
+            collected: 0,
+            infra: 0,
+            cancelled: false,
+          };
+        }),
+        ['a']
+      );
+      expect(calls).toBe(1);
+      expect(
+        gathered.result({ variant: 'baseline', caseId: 'a', trial: 0 })
+          .diagnostics
+      ).toEqual({ failureKind: 'missing' });
     });
 
     it("runs them once more only once, and joins both runs' reasons and notes", async () => {

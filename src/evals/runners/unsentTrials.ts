@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ClientRunResult } from '../evalFrameworkTypes.js';
 import { endingOf } from '../trialEnding.js';
-import { readClientResult } from './protocol.js';
+import { readClientResult, readShardBundle } from './protocol.js';
 
 /**
  * Whether a result is a trial its client never received (ADR 0018): not
@@ -20,6 +20,34 @@ export function isUnsentTrial(result: ClientRunResult): boolean {
     ending.broke === 'client-app' &&
     ending.retryable
   );
+}
+
+/**
+ * Whether the coordinator may run a shard again (ADR 0018), so a runner frees
+ * what its machine holds on the host first: a result is a trial never sent,
+ * or a request of the bundle has no result (a worker that died leaves none
+ * for the trials it never asked to start). Only the coordinator knows which
+ * trials were asked, so this can say yes when it won't run again.
+ */
+export async function mayRunAgain(shard: {
+  bundleDir: string;
+  resultsDir: string;
+}): Promise<boolean> {
+  if (await holdsUnsentTrial(shard.resultsDir)) return true;
+  const bundle = await readShardBundle(shard.bundleDir).catch(() => undefined);
+  if (!bundle) return false;
+  for (const [b, batch] of bundle.batches.entries())
+    for (const i of batch.requests.keys()) {
+      const result = path.join(shard.resultsDir, String(b), `${i}.json`);
+      if (
+        !(await fs.stat(result).then(
+          () => true,
+          () => false
+        ))
+      )
+        return true;
+    }
+  return false;
 }
 
 /** Whether a shard's copied results hold a trial its client never received. */
