@@ -1,3 +1,8 @@
+import {
+  COMPOSER,
+  QUESTION_HEADING,
+  QUESTION_NAVIGATION,
+} from './claudeDesktopUi.js';
 import type { LinuxUiNode } from './linuxUi.js';
 
 /**
@@ -6,21 +11,10 @@ import type { LinuxUiNode } from './linuxUi.js';
  * so a question never fails or stops a case.
  */
 
-const COMPOSER = 'Write your prompt to Claude';
 const TEXT_ROLES = ['static', 'text', 'label', 'paragraph', 'heading'];
 /** The roles of a card's options when they aren't plain buttons. */
 const CHOICE_ROLES = ['radio button', 'check box', 'checkbox', 'toggle button'];
 const ADVANCE = /^(?:Submit|Send|Next|Continue)(?: (?:answers?|question))?$/i;
-/** Claude's heading over an open question card. */
-const QUESTION_HEADING = /^Claude asked you a question$/i;
-/**
- * A question card's own controls, never one of its options, by whole name:
- * an option may start with one of these words ("Continue with a quick
- * summary"). Desktop 19's card has a Minimize button before its options,
- * which folds the card away.
- */
-const QUESTION_NAVIGATION =
-  /^(?:Skip|Back|Previous(?: question)?|Next(?: question)?|Submit(?: answers?)?|Send|Continue|Something else|Dismiss|Close|Minimize|Maximize|Restore|Expand|Collapse)$/i;
 
 function normalized(text: string): string {
   return text.trim().replace(/\s+/gu, ' ');

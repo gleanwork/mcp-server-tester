@@ -14,6 +14,7 @@ import {
   pastePieces,
 } from './linuxUi.js';
 import { questionAction, questionCard } from './linuxQuestionCard.js';
+import { COMPOSER, STOP_LABELS, newTaskSubmit } from './claudeDesktopUi.js';
 
 /** An incomplete scan cannot establish that any control is safe to act on. */
 const SCAN_INCOMPLETE = new Set([
@@ -38,7 +39,6 @@ const PASTE_CHECK_CHARS = 200;
 const PASTE_TIMEOUT_MS = 30_000;
 /** Give the primary new-task link time to replace the old composer. */
 const RESET_DRAFT_GRACE_MS = 5_000;
-const COMPOSER = 'Write your prompt to Claude';
 const TEXT_ROLES = ['static', 'text', 'label', 'paragraph', 'heading'];
 const OPTION_ROLES = [
   'radio button',
@@ -106,31 +106,12 @@ function controls(
   );
 }
 
-/**
- * The new-task composer's submit control. Desktop 18 labels it Start task.
- * Desktop 19's unified screen labels it Send message, which a session's reply
- * composer also uses, so Send message counts only beside the New session
- * heading of an empty task.
- */
+/** The new-task composer's submit control (see `newTaskSubmit`). */
 function submitControls(
   nodes: readonly LinuxUiNode[],
   filter: Filter = {}
 ): LinuxUiNode[] {
-  // A Start task that can't be pressed yet is still the one to press: never
-  // Send message beside it.
-  if (
-    controls(nodes, ['Start task'], ['button'], {
-      enabled: false,
-      showing: false,
-    }).length
-  )
-    return controls(nodes, ['Start task'], ['button'], filter);
-  const fresh = controls(nodes, ['New session'], ['heading'], {
-    enabled: false,
-  });
-  return fresh.length === 1
-    ? controls(nodes, ['Send message'], ['button'], filter)
-    : [];
+  return newTaskSubmit(nodes, filter);
 }
 
 /** Whether the first option's label (or label and description) names this control. */
@@ -314,7 +295,7 @@ class ThirdPartyDriver {
 
   /** A disabled or offscreen Stop response is not evidence of an idle app. */
   stopControls(nodes: readonly LinuxUiNode[]): LinuxUiNode[] {
-    return controls(nodes, ['Stop response'], ['button'], {
+    return controls(nodes, STOP_LABELS, ['button'], {
       enabled: false,
       showing: false,
     });

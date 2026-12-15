@@ -71,6 +71,17 @@ run; MST never falls back to the installed app or the latest release. The
 recorded `source` is `pinned`. The earlier `MST_COWORK_APP_VERSION` environment
 variable is rejected with a message pointing to `appVersion`.
 
+On Linux, the image's `claude-desktop` package is whatever the image installed,
+and MST records it the same way. The Linux drivers work on every Desktop release
+MST has seen, and on whichever one an image has: they find Claude's controls by
+role, structure and the labels in `src/evals/cowork/claudeDesktopUi.ts`, never by
+the Desktop version. When a release renames a control (Desktop 19's new-task
+button says Send message where Desktop 18's said Start task), its label goes into
+that module beside the old one, and its screens into
+`claudeDesktopReleases.test.ts`, where every release's cases must keep passing.
+`claudeDesktopUi.guard.test.ts` fails a driver that spells one of those labels
+itself or names a Desktop version.
+
 Pinned or not, the version must not change during a run. MST requests disabled
 app updates in its evaluation profile and rechecks the version before accepting
 run completion; a changed bundle fails the run. Compare runs on the same
