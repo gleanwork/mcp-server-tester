@@ -5,6 +5,48 @@
 
 
 
+
+## v2.0.0-rc.8 (2026-12-15)
+
+#### :rocket: Enhancement
+* [#647](https://github.com/gleanwork/mcp-server-tester/pull/647) feat(chatgpt): configurable stallTimeout for silent native transcripts ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#682](https://github.com/gleanwork/mcp-server-tester/pull/682) feat(detach): detach a first-party Cowork run on a runner whose coordinator holds the account ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#673](https://github.com/gleanwork/mcp-server-tester/pull/673) feat(runners): collect a run one variant at a time (split=variant) ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+
+#### :bug: Bug Fix
+* [#690](https://github.com/gleanwork/mcp-server-tester/pull/690) fix(cowork): fence a lost shard and settle it, so the round goes on ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#667](https://github.com/gleanwork/mcp-server-tester/pull/667) fix(cowork): keep missing read grants and refresh them before each case ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#653](https://github.com/gleanwork/mcp-server-tester/pull/653) fix(runners): bound the docker runner's results copy, so a dead context can't hold a run ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#645](https://github.com/gleanwork/mcp-server-tester/pull/645) fix(evals): do not count completed measurement failures toward the desktop batch stop ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#687](https://github.com/gleanwork/mcp-server-tester/pull/687) fix(runners): save a run's trials before failing on a runner that can't close ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#686](https://github.com/gleanwork/mcp-server-tester/pull/686) fix(runners): send a dead worker's unasked trials again on a new machine ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#685](https://github.com/gleanwork/mcp-server-tester/pull/685) fix(evals): refuse clientOptions without client over a shared config's client ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#666](https://github.com/gleanwork/mcp-server-tester/pull/666) fix(runner): recover a shard's results after its channel is lost ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#684](https://github.com/gleanwork/mcp-server-tester/pull/684) fix(cowork): match Claude Desktop by its labels for every release, never its version ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#683](https://github.com/gleanwork/mcp-server-tester/pull/683) fix(grade): grade a first-party Cowork run in a runner ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#681](https://github.com/gleanwork/mcp-server-tester/pull/681) fix(cowork): start third-party tasks on Claude Desktop 19's new-session screen ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#680](https://github.com/gleanwork/mcp-server-tester/pull/680) fix(auth): don't revoke the old grant when signing in again with the same client ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#679](https://github.com/gleanwork/mcp-server-tester/pull/679) fix(cowork): keep a first-party shard through a lost claude.ai tab or slow source calls ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#678](https://github.com/gleanwork/mcp-server-tester/pull/678) fix(runs): never save a resumed run before its stored trials are read back ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#677](https://github.com/gleanwork/mcp-server-tester/pull/677) fix(cowork): restart first-party Claude once when a reset finds it unclean ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#676](https://github.com/gleanwork/mcp-server-tester/pull/676) fix(cowork): press a question card's first option, not Desktop 19's Minimize ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#675](https://github.com/gleanwork/mcp-server-tester/pull/675) fix(cowork): give a third-party question card its first option too ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#674](https://github.com/gleanwork/mcp-server-tester/pull/674) fix(cowork): give every question its first option and never fail a case on one ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#672](https://github.com/gleanwork/mcp-server-tester/pull/672) fix(cowork): clear a 1P prompt Claude never took ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#671](https://github.com/gleanwork/mcp-server-tester/pull/671) fix(cowork): continue past a gateway notice that covers the warm-up task ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#670](https://github.com/gleanwork/mcp-server-tester/pull/670) fix(cowork): bind 1P tasks past blocks of several system reminders ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#669](https://github.com/gleanwork/mcp-server-tester/pull/669) fix(cowork): verify connectors Claude binds after init ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#668](https://github.com/gleanwork/mcp-server-tester/pull/668) fix(cowork): paste long prompts in pieces that stay text ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#652](https://github.com/gleanwork/mcp-server-tester/pull/652) fix(judges): accept Claude Agent SDK 0.3, whose Claude Code runs current models ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+* [#664](https://github.com/gleanwork/mcp-server-tester/pull/664) fix(runner): copy shard results incrementally, off the message loop ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#665](https://github.com/gleanwork/mcp-server-tester/pull/665) fix(run): let --resume take --no-grade for a run collected without grading ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+* [#663](https://github.com/gleanwork/mcp-server-tester/pull/663) fix(cowork): let Cowork's prompt settle before Linux desktop-ready returns ([@haowei-zhang-glean](https://github.com/haowei-zhang-glean))
+
+#### Committers: 3
+- Chenhao Yang ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+- Nikhil Pitta ([@nikhil-pitta-glean](https://github.com/nikhil-pitta-glean))
+- [@haowei-zhang-glean](https://github.com/haowei-zhang-glean)
+
 ## v2.0.0-rc.7 (2026-12-11)
 
 #### :rocket: Enhancement
