@@ -2,12 +2,17 @@ import { z } from 'zod';
 import { builtinShortName, extensionLookup } from '../../plugins/extensions.js';
 import { parseExtensionOptions } from '../../plugins/plugin.js';
 import { dockerRunner } from './docker.js';
-import type { RunnerDefinition, RunnerKeep } from '../evalFrameworkTypes.js';
+import type {
+  RunnerDefinition,
+  RunnerKeep,
+  RunnerSplit,
+} from '../evalFrameworkTypes.js';
 
 /** The built-in runner: trials are collected in the `mst run` process. */
 export const LOCAL_RUNNER = 'local';
 
 const KEEP: readonly RunnerKeep[] = ['never', 'failed', 'always'];
+const SPLIT: readonly RunnerSplit[] = ['case', 'variant'];
 
 /**
  * `local` has no machines, and no options of its own. `docker` runs shards
@@ -54,6 +59,8 @@ export interface RecordedRunner {
   name: string;
   shards: number;
   keep: RunnerKeep;
+  /** `--runner-option split` (ADR 0019), when not `case`. */
+  split?: 'variant';
   /** The runner's own options, as its schema parsed them. */
   options: Record<string, unknown>;
 }
@@ -65,8 +72,8 @@ export interface ResolvedRunner extends RecordedRunner {
 
 /**
  * The runner `reference` names (`--runner`), with `rawOptions`
- * (`--runner-option key=value`) checked. MST owns `shards` and `keep`; the
- * runner's schema checks the rest.
+ * (`--runner-option key=value`) checked. MST owns `shards`, `keep` and
+ * `split`; the runner's schema checks the rest.
  */
 export function resolveRunner(
   reference: string,
@@ -74,7 +81,12 @@ export function resolveRunner(
 ): ResolvedRunner {
   const name = builtinShortName(reference, 'runner');
   const definition = runners.get(name);
-  const { shards: rawShards, keep: rawKeep, ...own } = rawOptions;
+  const {
+    shards: rawShards,
+    keep: rawKeep,
+    split: rawSplit,
+    ...own
+  } = rawOptions;
   const shards = rawShards === undefined ? 1 : Number(rawShards);
   if (rawShards !== undefined && !(/^\d+$/.test(rawShards) && shards > 0))
     throw new Error(
@@ -92,11 +104,16 @@ export function resolveRunner(
     throw new Error(
       `--runner-option keep must be never, failed or always, got "${rawKeep}"`
     );
+  if (rawSplit !== undefined && !SPLIT.includes(rawSplit as RunnerSplit))
+    throw new Error(
+      `--runner-option split must be case or variant, got "${rawSplit}"`
+    );
   return {
     name,
     definition,
     shards,
     keep: (rawKeep as RunnerKeep | undefined) ?? 'never',
+    ...(rawSplit === 'variant' ? { split: 'variant' as const } : {}),
     options: parseExtensionOptions(
       definition.schema,
       own,

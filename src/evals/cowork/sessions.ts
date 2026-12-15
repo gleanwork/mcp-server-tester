@@ -62,6 +62,12 @@ interface ClaudeSessionMatchOptions {
    * matching.
    */
   exactPrompt?: string;
+  /**
+   * Bind only a session whose initial message is exactly `exactPrompt`, and
+   * wait for one: on an account other shards share, the only other new
+   * session is theirs.
+   */
+  exactPromptOnly?: boolean;
   sessionPath?: string;
   /** Bound pending transcript inspection; never submits or changes session identity. */
   onPending?: (transcript: ClaudeTranscript) => Promise<void>;
@@ -227,7 +233,11 @@ export async function findMatchingClaudeSessions(
   }
 
   if (options.exactPrompt === undefined) return transcripts;
-  return bindFreshSessions(fresh, options.exactPrompt);
+  return bindFreshSessions(
+    fresh,
+    options.exactPrompt,
+    options.exactPromptOnly === true
+  );
 }
 
 /**
@@ -235,13 +245,15 @@ export async function findMatchingClaudeSessions(
  * prompt; without one, the only fresh session, whatever Claude stored as its
  * prompt (it can drop a prompt's surrounding quotes, say). Several fresh
  * sessions without exactly one exact match are all returned: ambiguous.
+ * `exactOnly` returns the exact matches alone, none until one appears.
  */
 async function bindFreshSessions(
   fresh: readonly SessionCandidate[],
-  prompt: string
+  prompt: string,
+  exactOnly: boolean
 ): Promise<ClaudeTranscript[]> {
   const exact = fresh.filter((s) => s.metadata.initialMessage === prompt);
-  const bound = exact.length > 0 ? exact : fresh;
+  const bound = exact.length > 0 || exactOnly ? exact : fresh;
   return Promise.all(
     bound.map(async (session) => ({
       ...(await parseClaudeTranscript(session, undefined, LIVE_COLLECTION)),

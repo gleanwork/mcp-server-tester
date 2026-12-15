@@ -86,6 +86,7 @@ exports[`public API > ./experimental/clients 1`] = `
   "coworkPluginMarketplace",
   "coworkPluginSettingsMatch",
   "createCoworkAccountControl",
+  "createCoworkAccountPool",
   "materializeClientStdioFiles",
   "resolveClientStdioServer",
 ]

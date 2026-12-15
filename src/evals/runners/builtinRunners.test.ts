@@ -65,6 +65,20 @@ describe('resolveRunner', () => {
     );
   });
 
+  it('checks split, and records it only when not case', () => {
+    installVm();
+    expect(resolveRunner('acme/runner/vm', { split: 'variant' }).split).toBe(
+      'variant'
+    );
+    expect(
+      resolveRunner('acme/runner/vm', { split: 'case' })
+    ).not.toHaveProperty('split');
+    expect(resolveRunner('acme/runner/vm', {})).not.toHaveProperty('split');
+    expect(() => resolveRunner('acme/runner/vm', { split: 'trial' })).toThrow(
+      '--runner-option split must be case or variant, got "trial"'
+    );
+  });
+
   it("parses a plugin runner's own options with its schema", () => {
     installVm();
     expect(

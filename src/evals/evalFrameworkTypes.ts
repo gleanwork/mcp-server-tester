@@ -702,12 +702,28 @@ export interface ResultStoreDefinition {
  */
 export type RunnerKeep = 'never' | 'failed' | 'always';
 
+/**
+ * `--runner-option split`: how a run's trials are split into shards (ADR
+ * 0019). `case` (the default) runs all at once, each shard holding whole
+ * cases with every variant of them. `variant` runs one round per variant
+ * and settings: that round's trials, split by case over the shards, all
+ * finish before the next round starts, so state a client shares between
+ * machines (a first-party account's connectors) changes once per round.
+ */
+export type RunnerSplit = 'case' | 'variant';
+
 /** What a runner's `open` is given, beside its own options. */
 export interface RunnerContext extends SettingsContext {
   readonly runId: string;
   /** How many shards the run has (`--runner-option shards`). */
   readonly shards: number;
   readonly keep: RunnerKeep;
+  /**
+   * How the trials are split (`--runner-option split`). With `variant`,
+   * `runShard` is called once per shard and round, and the shards of a
+   * round all end before the next round's start. Absent: `case`.
+   */
+  readonly split?: RunnerSplit;
   /** The eval's client (`client` in its config), for runners that run one kind. */
   readonly client?: string;
 }
@@ -739,6 +755,13 @@ export interface ShardSpec {
    * after `index` names this one differently.
    */
   readonly attempt?: number;
+  /**
+   * With `--runner-option split=variant` (ADR 0019): the shard's round,
+   * 1-based, and the run's number of rounds. Every shard of a round runs one
+   * variant with one set of settings. A runner that names machines after
+   * `index` names each round's differently.
+   */
+  readonly round?: { readonly index: number; readonly count: number };
 }
 
 /** What a shard reports while it runs. */

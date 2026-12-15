@@ -309,6 +309,7 @@ describe('in-process Docker runtime preparation (external CLI stand-in)', () => 
         runId: 'runtime-test',
         shardIndex: 0,
         shardCount: 1,
+        containerName: 'mst-runtime-test-1',
         client,
         desktop: client,
         signal: expect.any(AbortSignal),

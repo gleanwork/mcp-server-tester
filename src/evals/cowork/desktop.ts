@@ -65,7 +65,11 @@ export interface CoworkDesktop {
   recover(): Promise<unknown>;
   /** Cleanup after prepare failed before returning a session; failure retains the lease. */
   dispose?(): Promise<void>;
-  /** Persist the exact session claimed by the native-session ledger. */
+  /**
+   * Persist the exact session claimed by the native-session ledger. A
+   * platform with it binds only a session whose initial message is exactly
+   * the prompt, so collection waits for one (`exactPromptOnly`).
+   */
   bindSession?(transcript: ClaudeTranscript): Promise<void>;
   /** Verify host-specific evidence before accepting a completed native transcript. */
   validateTranscript?(transcript: ClaudeTranscript): Promise<void>;

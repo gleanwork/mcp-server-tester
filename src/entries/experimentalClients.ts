@@ -8,10 +8,15 @@
  * @packageDocumentation
  */
 
-export { createCoworkAccountControl } from '../evals/cowork/cloudControl.js';
+export {
+  createCoworkAccountControl,
+  createCoworkAccountPool,
+} from '../evals/cowork/cloudControl.js';
 export type {
   CoworkAccountControl,
   CoworkAccountControlOptions,
+  CoworkAccountPool,
+  CoworkAccountPoolOptions,
 } from '../evals/cowork/cloudControl.js';
 export {
   COWORK_CLOUD_CONTROL_PROTOCOL,
