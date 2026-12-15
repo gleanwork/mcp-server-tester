@@ -5,6 +5,20 @@ import { deflateSync } from 'node:zlib';
 
 /** A turn whose transcript has not grown for this long is treated as stalled. */
 export const CHATGPT_STALL_MS = 120_000;
+
+/**
+ * The trial's stall window: `clientOptions.stallTimeout`, else
+ * {@link CHATGPT_STALL_MS}. The native transcript records an item only when it
+ * completes, so a model still generating one long item writes nothing.
+ */
+export function chatgptStallMs(config: {
+  options?: Record<string, unknown>;
+}): number {
+  const stall = config.options?.stallTimeout;
+  return typeof stall === 'number' && Number.isInteger(stall) && stall > 0
+    ? stall
+    : CHATGPT_STALL_MS;
+}
 const STALL_CAPTURE_TIMEOUT_MS = 10_000;
 // A 4K 32bpp root window is ~33 MB; anything larger is not a screen dump.
 const STALL_MAX_XWD_BYTES = 64 * 1024 * 1024;

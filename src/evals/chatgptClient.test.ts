@@ -581,6 +581,33 @@ describe('ChatGPT V2 batch client', () => {
     expect(lifecycle.prepare).not.toHaveBeenCalled();
     expect(runChatgptTurn).not.toHaveBeenCalled();
   });
+  it('accepts stallTimeout from 30 s to 1 h and gives it to the turn', async () => {
+    for (const stallTimeout of [30_000, 300_000, 3_600_000])
+      expect(
+        CHATGPT_CLIENT.schema.parse({
+          type: 'chatgpt',
+          model: 'm',
+          stallTimeout,
+        })
+      ).toMatchObject({ stallTimeout });
+    for (const stallTimeout of [29_999, 3_600_001, 1.5, '300000'])
+      expect(
+        CHATGPT_CLIENT.schema.safeParse({
+          type: 'chatgpt',
+          model: 'm',
+          stallTimeout,
+        }).success
+      ).toBe(false);
+    const batch = requests().slice(0, 1);
+    await collectClientBatch(CHATGPT_CLIENT, batch, context);
+    batch[0]!.config = { ...config, stallTimeout: 300_000 };
+    await collectClientBatch(CHATGPT_CLIENT, batch, context);
+    expect(
+      vi
+        .mocked(runChatgptTurn)
+        .mock.calls.map(([, external]) => external.options?.stallTimeout)
+    ).toEqual([undefined, 300_000]);
+  });
   it('takes its options directly, not nested under options', () => {
     expect(
       CHATGPT_CLIENT.schema.parse({

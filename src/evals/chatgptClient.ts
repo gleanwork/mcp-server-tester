@@ -31,6 +31,7 @@ import {
   CHATGPT_MAX_ACTIONS,
   chatgptMaxActionsSummary,
 } from './chatgpt/maxActions.js';
+import { CHATGPT_STALL_MS } from './chatgpt/stallScreenshot.js';
 import {
   CHATGPT_APP_REASONING_EFFORTS,
   reasoningEffortOption,
@@ -143,6 +144,20 @@ const schemaOf = (product: DesktopProduct) =>
         .meta({
           'x-defaultDescription': `macOS: ${CHATGPT_MAX_ACTIONS.darwin.default}; Linux: ${CHATGPT_MAX_ACTIONS.linux.default}`,
         }),
+      /**
+       * How long a bound turn's native transcript may stay silent before the
+       * turn is a stalled, retryable infrastructure failure.
+       */
+      stallTimeout: z
+        .number()
+        .int()
+        .min(30_000)
+        .max(3_600_000)
+        .optional()
+        .describe(
+          "Milliseconds a bound turn's native transcript may stay silent before MST fails it as stalled (retryable). The transcript records an item only when it completes, so raise this when the model may spend longer on one item, such as a long final answer."
+        )
+        .meta({ 'x-defaultDescription': `${CHATGPT_STALL_MS}` }),
       /**
        * How exactly Linux must reproduce the prompt (`ChatgptPromptWhitespace`).
        * `lineEdges` is opt-in and Linux only: it is checked on the trial's OS.
@@ -342,6 +357,9 @@ function desktopAdapter(
         // accessibility automation on Linux.
         maxActions:
           config.maxActions ?? CHATGPT_MAX_ACTIONS[platform.os].default,
+        ...(config.stallTimeout !== undefined
+          ? { stallTimeout: config.stallTimeout }
+          : {}),
         promptWhitespace: config.promptWhitespace,
         // Linux launches the app in the environment it is given.
         ...(platform.os === 'linux' ? { desktopEnvironment: environment } : {}),
