@@ -185,6 +185,11 @@ export interface GatheredResults {
   outcomes: ShardOutcome[];
   /** Each shard that had work, in shard order (round by round). */
   shards: ShardRecord[];
+  /**
+   * Why the runner couldn't close after collecting, when it couldn't. The
+   * trials that came back are still here: the run fails once it's saved.
+   */
+  closeFailure?: string;
 }
 
 const keyString = (key: TrialKey) =>
@@ -287,6 +292,7 @@ export async function collectInRunner(
         }),
         trialResources(request.config.model, request.input.servers)
       );
+  let closeFailure: string | undefined;
   try {
     for (const [r, groups] of rounds.entries()) {
       // A stopped run starts no other round; its trials stay missing.
@@ -502,7 +508,16 @@ export async function collectInRunner(
       if (round) log(`round ${round.index}/${round.count}: done`);
     }
   } finally {
-    await opened.close();
+    try {
+      await opened.close();
+    } catch (error) {
+      // A runner that can't release its machines or accounts must not cost
+      // the run the trials that came back: the run fails after it's saved.
+      closeFailure =
+        (error instanceof Error ? error.message : String(error)) ||
+        'it gave no reason.';
+      log(`the runner couldn't close: ${closeFailure}`);
+    }
   }
 
   const missing = expected.filter((key) => !results.has(keyString(key)));
@@ -524,6 +539,7 @@ export async function collectInRunner(
       };
     },
     missing,
+    ...(closeFailure !== undefined ? { closeFailure } : {}),
     outcomes: ran.flatMap(({ round, index }) => {
       const outcome = outcomes.get(shardKey(round, index));
       return outcome ? [outcome] : [];
