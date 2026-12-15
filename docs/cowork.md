@@ -374,7 +374,10 @@ with an explicit `writes` declaration and `failOnApproval: false`; with
 catalog, discovered tool references, and actual calls against the policy. Claude Desktop
 can load connectors after reporting them as pending in its initial catalog.
 MST records that catalog as incomplete rather than claiming it proves every
-tool's availability. It saves the check as `connector-policy.json` beside the
+tool's availability. Claude can also bind the account's connectors after the
+initial catalog (`mcp_set_servers`), which then lists the servers the session
+started with. MST checks the bound servers' tools instead, less those the binding
+denies, once Claude acknowledges the binding without errors. It saves the check as `connector-policy.json` beside the
 audit log, including the prepared tool list when validation fails. The files
 the task wrote in its cloud VM are saved as the trial's `outputs/`, with
 `outputs.json` beside them (see

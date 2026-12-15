@@ -993,6 +993,139 @@ describe('cloud connector configuration', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+  describe('connectors Claude binds after init', () => {
+    const plan = planCloudConnectors(policySnapshot, {
+      servers: { docs: { policy: 'read-only' } },
+    });
+    // The session started without the account's settings applied.
+    const init = {
+      payload: {
+        type: 'system',
+        subtype: 'init',
+        tools: ['ToolSearch', 'mcp__Acme_Documents__send'],
+        mcp_servers: [{ name: 'Acme_Documents', status: 'pending' }],
+      },
+    };
+    const bind = (send = 'always_deny') => ({
+      payload: {
+        type: 'control_request',
+        request_id: 'late-bind',
+        request: {
+          subtype: 'mcp_set_servers',
+          servers: {
+            Acme_Documents: {
+              tools: [
+                { name: 'search', permission_policy: 'always_allow' },
+                { name: 'send', permission_policy: send },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const ack = (errors: Record<string, string> = {}) => ({
+      payload: {
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'late-bind',
+          response: { added: ['Acme_Documents'], removed: [], errors },
+        },
+      },
+    });
+
+    it('verifies the tools of the bound servers, not those init listed', () => {
+      expect(
+        verifyCloudConnectorEvents(plan, [init, bind(), ack()])
+      ).toMatchObject({
+        observedAllowedTools: ['mcp__Acme_Documents__search'],
+        catalogComplete: true,
+      });
+    });
+
+    it('takes a bound server for the pending one init named by its display name', () => {
+      const named = {
+        payload: {
+          ...init.payload,
+          mcp_servers: [{ name: 'Acme Documents', status: 'pending' }],
+        },
+      };
+      expect(
+        verifyCloudConnectorEvents(plan, [named, bind(), ack()])
+      ).toMatchObject({ pendingServers: [], catalogComplete: true });
+    });
+
+    it('keeps what an earlier binding removed through a later one', () => {
+      const call = (id: string, servers: Record<string, unknown>) => ({
+        payload: {
+          type: 'control_request',
+          request_id: id,
+          request: { subtype: 'mcp_set_servers', servers },
+        },
+      });
+      const done = (id: string, removed: string[]) => ({
+        payload: {
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: id,
+            response: { added: [], removed, errors: {} },
+          },
+        },
+      });
+      const stale = {
+        payload: {
+          ...init.payload,
+          tools: [...init.payload.tools, 'mcp__Stale__send'],
+        },
+      };
+      const events = [
+        stale,
+        // The first binds the account's server and removes a stale one.
+        call('first', bind().payload.request.servers),
+        done('first', ['Stale']),
+        call('second', {
+          visualize: {
+            tools: [{ name: 'show', permission_policy: 'always_allow' }],
+          },
+        }),
+        done('second', []),
+      ];
+      expect(verifyCloudConnectorEvents(plan, events)).toMatchObject({
+        observedAllowedTools: ['mcp__Acme_Documents__search'],
+        pendingServers: [],
+      });
+      // Overlapping calls: each response settles its own request.
+      const overlapping = [
+        stale,
+        call('first', bind().payload.request.servers),
+        events[3]!,
+        done('first', ['Stale']),
+        events[4]!,
+      ];
+      expect(verifyCloudConnectorEvents(plan, overlapping)).toMatchObject({
+        observedAllowedTools: ['mcp__Acme_Documents__search'],
+      });
+    });
+
+    it.each([
+      [
+        'a binding Claude reported errors for',
+        [init, bind(), ack({ x: 'failed' })],
+      ],
+      ['a binding Claude never acknowledged', [init, bind()]],
+      ['a binding before init', [bind(), ack(), init]],
+      [
+        'a binding that allows a blocked tool',
+        [init, bind('always_allow'), ack()],
+      ],
+    ])('fails after %s', (_name, events) => {
+      expect(() => verifyCloudConnectorEvents(plan, events)).toThrow(
+        CoworkSetupMismatchError
+      );
+    });
+  });
+
   it.each(['Acme_Documents', 'Acme Documents'])(
     'recognizes the pending server name %s without widening allowed tools',
     (pendingName) => {
