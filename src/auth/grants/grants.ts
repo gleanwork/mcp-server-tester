@@ -282,7 +282,10 @@ async function deviceSignIn(
   );
 }
 
-/** Sign in interactively and store the grant. Replaces (and revokes) an older one. */
+/**
+ * Sign in interactively and store the grant. Replaces an older one, and
+ * revokes it when it came from another client or token endpoint.
+ */
 export async function signIn(
   target: GrantTarget,
   store: CredentialStore,
@@ -334,7 +337,11 @@ export async function signIn(
   await store.withLock(target.key, async () => {
     const previous = await store.get(target.key);
     await store.put(target.key, grant);
-    if (previous) await revokeStored(previous, target, fetchFn).catch(() => {});
+    // A provider may revoke every token of a user's consent to a client at
+    // once (Google does), so revoking a grant of the same client would also
+    // revoke the one just stored. The new consent replaces it instead.
+    if (previous && !sameClient(previous, grant))
+      await revokeStored(previous, target, fetchFn).catch(() => {});
   });
   return grant;
 }
@@ -461,6 +468,15 @@ export async function accessToken(
         : undefined,
     };
   });
+}
+
+/** Whether two grants come from the same OAuth client at one token endpoint. */
+function sameClient(a: StoredGrant, b: StoredGrant): boolean {
+  return (
+    a.clientId !== undefined &&
+    a.clientId === b.clientId &&
+    a.tokenEndpoint === b.tokenEndpoint
+  );
 }
 
 async function revokeStored(
