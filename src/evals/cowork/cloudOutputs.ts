@@ -6,11 +6,37 @@
  *
  * claude.ai lists no session's files, so the paths come from the task: the
  * files it sent the user (`SendUserFile`), the ones its tools wrote, and any
- * other output path its events name.
+ * other output path its events name. A file claude.ai refuses to serve is
+ * rebuilt from the task's Write and Edit results when they hold its text.
+ *
+ * What the task delivered outside the folder goes in `outputs/` too, as ACE
+ * exports it: files it sent from elsewhere in its sandbox under their file
+ * name, published Artifacts under `claude-artifacts/<url id>/`, Claude Docs
+ * docs it created as `claude-docs/<url id>/<title>.html`, and the widgets it
+ * drew as `claude-widgets/<title>.html`.
  */
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import type { CloudSessionEvent } from './claudeAi.js';
+import {
+  CLAUDE_ARTIFACT_URL,
+  CLAUDE_DOCS_DIR,
+  INLINE_WIDGETS_DIR,
+  MalformedMarkupError,
+  PUBLISHED_ARTIFACTS_DIR,
+  claudeDocPage,
+  cloudCreatedDocs,
+  cloudPublishedArtifacts,
+  cloudRebuiltFiles,
+  cloudSentFiles,
+  cloudShownWidgets,
+  collidesWith,
+  inlineWidgetPage,
+  isSafeRelativePath,
+  safeFileStem,
+  type CloudArtifactRead,
+  type CloudDocRead,
+} from './cloudDeliverables.js';
 import { describeError } from '../../utils/describeError.js';
 
 /** The cloud folder Cowork keeps a task's output files in. */
@@ -21,6 +47,8 @@ export const MAX_CLOUD_OUTPUT_BYTES = 10 * 1024 * 1024;
 const MAX_CLOUD_OUTPUT_FILES = 50;
 /** Most bytes MST saves per task. */
 const MAX_CLOUD_OUTPUT_TOTAL_BYTES = 100 * 1024 * 1024;
+/** Most files MST saves per task, deliverables included. */
+const MAX_CLOUD_SAVED_FILES = 200;
 /** Waits before each retry of a read that failed transiently. */
 let retryDelaysMs: readonly number[] = [1_000, 3_000];
 
@@ -46,13 +74,54 @@ export type CloudFileRead =
  */
 export type CloudOutputSource = 'sent' | 'written' | 'mentioned';
 
-/** One output path in `outputs.json`. */
+/**
+ * One output path in `outputs.json`. `rebuilt` is a file claude.ai refused
+ * (`refused`), saved from the task's Write and Edit results instead.
+ */
 export interface CloudOutputRecord {
   path: string;
   source: CloudOutputSource;
-  status: 'saved' | 'missing' | 'not_a_file' | 'too_large' | 'error';
+  status:
+    | 'saved'
+    | 'rebuilt'
+    | 'missing'
+    | 'not_a_file'
+    | 'too_large'
+    | 'error';
   bytes?: number;
+  refused?: 'too_large' | 'error';
   error?: string;
+}
+
+/**
+ * One deliverable in `outputs.json`: a file sent from outside the outputs
+ * folder, a published Artifact, a created doc or a drawn widget. `files` are
+ * the names it was saved under in `outputs/`.
+ */
+interface CloudDeliverableRecord {
+  kind: 'sent' | 'artifact' | 'doc' | 'widget';
+  status: 'saved' | 'error';
+  path?: string;
+  url?: string;
+  artifactId?: string;
+  title?: string;
+  publishedVersion?: string;
+  servedVersion?: string;
+  sessionRevision?: number;
+  servedRevision?: number;
+  files?: string[];
+  error?: string;
+}
+
+/** Reads claude.ai serves for deliverables outside the task's sandbox. */
+export interface CloudDeliverableReaders {
+  /** The cloud session the task ran in, which an Artifact must name. */
+  sessionId: string;
+  artifact?(ref: {
+    url: string;
+    artifactId: string;
+  }): Promise<CloudArtifactRead>;
+  doc?(ref: { url: string; artifactId: string }): Promise<CloudDocRead>;
 }
 
 /** Tools whose input names a file they wrote. */
@@ -176,22 +245,64 @@ async function readWithRetries(
   return { status: 'error', error: describeError(error).slice(0, 500) };
 }
 
+/** The files saved so far, in a staging folder that becomes `outputs/`. */
+class Staging {
+  readonly names: string[] = [];
+  #contents = new Map<string, Buffer>();
+  #total = 0;
+
+  constructor(readonly dir: string) {}
+
+  /** Why `bytes` more in `count` files can't be saved, or undefined. */
+  refusal(bytes: number, count = 1): string | undefined {
+    if (this.names.length + count > MAX_CLOUD_SAVED_FILES)
+      return `MST saves at most ${MAX_CLOUD_SAVED_FILES} files per task.`;
+    if (this.#total + bytes > MAX_CLOUD_OUTPUT_TOTAL_BYTES)
+      return `MST saves at most ${MAX_CLOUD_OUTPUT_TOTAL_BYTES / 1024 / 1024} MiB of output files per task.`;
+    return;
+  }
+
+  /** The saved name `name` matches case-insensitively, if any. */
+  taken(name: string): string | undefined {
+    const folded = name.toLowerCase();
+    return this.names.find((saved) => saved.toLowerCase() === folded);
+  }
+
+  contentOf(name: string): Buffer | undefined {
+    return this.#contents.get(name);
+  }
+
+  async add(name: string, bytes: Buffer): Promise<void> {
+    const target = join(this.dir, name);
+    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+    await writeFile(target, bytes, { mode: 0o600 });
+    this.names.push(name);
+    this.#contents.set(name, bytes);
+    this.#total += bytes.length;
+  }
+}
+
 /**
  * Saves the task's output files as `outputs/` in `sessionDir`, replacing any
  * earlier copy, and records them in `outputs.json`. A path claude.ai can't
  * serve is recorded, not fatal: the answer is still the trial's evidence. A
  * mention that names no file is left out; it was a guess from free text.
+ *
+ * Only a refused file (too large, or a read that kept failing) is rebuilt
+ * from Write and Edit results: a path claude.ai says is absent or a folder
+ * is no file of the task's. Artifacts and docs are read only with `readers`.
  */
 export async function saveCloudOutputs(
   sessionDir: string,
   events: readonly CloudSessionEvent[],
-  read: (path: string) => Promise<CloudFileRead>
+  read: (path: string) => Promise<CloudFileRead>,
+  readers?: CloudDeliverableReaders
 ): Promise<CloudOutputRecord[]> {
   const paths = cloudOutputPaths(events);
+  const rebuilt = cloudRebuiltFiles(events);
   const records: CloudOutputRecord[] = [];
-  const staging = join(sessionDir, 'outputs.partial');
-  await rm(staging, { recursive: true, force: true });
-  let total = 0;
+  const staging = new Staging(join(sessionDir, 'outputs.partial'));
+  await rm(staging.dir, { recursive: true, force: true });
   for (const [index, { path, source }] of paths.entries()) {
     if (index >= MAX_CLOUD_OUTPUT_FILES) {
       records.push({
@@ -203,6 +314,30 @@ export async function saveCloudOutputs(
       continue;
     }
     const result = await readWithRetries(read, path);
+    const text =
+      result.status === 'too_large' || result.status === 'error'
+        ? rebuilt.get(path)
+        : undefined;
+    if (typeof text === 'string') {
+      const bytes = Buffer.from(text);
+      const refusal =
+        bytes.length > MAX_CLOUD_OUTPUT_BYTES
+          ? `MST saves files of at most ${MAX_CLOUD_OUTPUT_BYTES} bytes.`
+          : staging.refusal(bytes.length);
+      if (refusal) records.push({ path, source, ...result });
+      else {
+        await staging.add(cloudOutputName(path)!, bytes);
+        records.push({
+          path,
+          source,
+          status: 'rebuilt',
+          bytes: bytes.length,
+          refused: result.status as 'too_large' | 'error',
+          ...('error' in result ? { error: result.error } : {}),
+        });
+      }
+      continue;
+    }
     if (result.status !== 'saved') {
       if (
         source !== 'mentioned' ||
@@ -216,33 +351,255 @@ export async function saveCloudOutputs(
       records.push({ path, source, status: 'too_large', bytes: bytes.length });
       continue;
     }
-    if (total + bytes.length > MAX_CLOUD_OUTPUT_TOTAL_BYTES) {
+    const refusal = staging.refusal(bytes.length);
+    if (refusal) {
       records.push({
         path,
         source,
         status: 'error',
         bytes: bytes.length,
-        error: `MST saves at most ${MAX_CLOUD_OUTPUT_TOTAL_BYTES / 1024 / 1024} MiB of output files per task.`,
+        error: refusal,
       });
       continue;
     }
-    total += bytes.length;
-    const target = join(staging, cloudOutputName(path)!);
-    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-    await writeFile(target, bytes, { mode: 0o600 });
+    await staging.add(cloudOutputName(path)!, bytes);
     records.push({ path, source, status: 'saved', bytes: bytes.length });
   }
+  const deliverables = [
+    ...(await saveSentFiles(staging, events)),
+    ...(await saveFrames(staging, events, readers)),
+    ...(await saveWidgets(staging, events)),
+  ];
   const outputs = join(sessionDir, 'outputs');
   await rm(outputs, { recursive: true, force: true });
-  if (records.some((record) => record.status === 'saved'))
-    await rename(staging, outputs);
-  else await rm(staging, { recursive: true, force: true });
+  if (staging.names.length) await rename(staging.dir, outputs);
+  else await rm(staging.dir, { recursive: true, force: true });
   const manifest = join(sessionDir, 'outputs.json');
   await writeFile(
     `${manifest}.tmp`,
-    `${JSON.stringify({ root: CLOUD_OUTPUTS_ROOT, files: records }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        root: CLOUD_OUTPUTS_ROOT,
+        files: records,
+        ...(deliverables.length ? { deliverables } : {}),
+      },
+      null,
+      2
+    )}\n`,
     { mode: 0o600 }
   );
   await rename(`${manifest}.tmp`, manifest);
+  return records;
+}
+
+/** The deliverables folders, which no sent file may be named. */
+const DELIVERABLE_DIRS = [
+  PUBLISHED_ARTIFACTS_DIR,
+  CLAUDE_DOCS_DIR,
+  INLINE_WIDGETS_DIR,
+];
+
+/**
+ * Saves each file sent from outside the outputs folder under its file name,
+ * from its Write and Edit results. claude.ai serves no file outside the
+ * folder, so the text must match the size SendUserFile reported.
+ */
+async function saveSentFiles(
+  staging: Staging,
+  events: readonly CloudSessionEvent[]
+): Promise<CloudDeliverableRecord[]> {
+  const records: CloudDeliverableRecord[] = [];
+  for (const file of cloudSentFiles(
+    events,
+    (path) => cloudOutputName(path) !== undefined
+  )) {
+    const name = posix.basename(file.path);
+    const content =
+      file.text === undefined ? undefined : Buffer.from(file.text);
+    const folders = new Set(
+      [
+        ...DELIVERABLE_DIRS,
+        ...staging.names.flatMap((saved) =>
+          saved.includes('/') ? [saved.slice(0, saved.indexOf('/'))] : []
+        ),
+      ].map((folder) => folder.toLowerCase())
+    );
+    const taken = staging.taken(name);
+    let error: string | undefined;
+    if (!isSafeRelativePath(name)) error = 'Its file name is unsafe.';
+    else if (folders.has(name.toLowerCase()))
+      error = 'A saved folder has its name.';
+    else if (content === undefined)
+      error = 'Its content is not in the Write/Edit results.';
+    else if (file.size === undefined)
+      error =
+        'SendUserFile reported no size to check its Write/Edit results against.';
+    else if (content.length !== file.size)
+      error = `Its Write/Edit results rebuild ${content.length} bytes, not the ${file.size} sent.`;
+    else if (taken !== undefined) {
+      if (!staging.contentOf(taken)?.equals(content))
+        error = `${taken} is already saved.`;
+    } else error = staging.refusal(content.length);
+    if (!error && taken === undefined) await staging.add(name, content!);
+    records.push({
+      kind: 'sent',
+      path: file.path,
+      ...(error
+        ? { status: 'error', error }
+        : { status: 'saved', files: [taken ?? name] }),
+    });
+  }
+  return records;
+}
+
+/** Why a read Artifact can't be saved as the task's, or undefined. */
+function artifactProblem(
+  sessionId: string,
+  result: CloudArtifactRead
+): string | undefined {
+  if (result.status !== 'ok') return result.reason;
+  if (!result.coworkSessions.includes(sessionId))
+    return "claude.ai does not list this session among the Artifact's Cowork editors.";
+  if (!result.files.length) return 'The Artifact serves no files.';
+  for (const file of result.files) {
+    if (!isSafeRelativePath(file.path))
+      return `The Artifact serves an unsafe path: ${file.path}`;
+    if (typeof file.content !== 'string')
+      return `The Artifact's ${file.path} was not readable (${file.reason ?? 'no content'}).`;
+  }
+  return;
+}
+
+async function readSafely<T extends { status: string }>(
+  read: () => Promise<T>
+): Promise<T | { status: 'error'; reason: string }> {
+  try {
+    return await read();
+  } catch (error) {
+    return { status: 'error', reason: describeError(error).slice(0, 500) };
+  }
+}
+
+/**
+ * Saves the task's published Artifacts and the Claude Docs docs it created.
+ * A doc is also an owned Artifact; it is saved once, as a page.
+ */
+async function saveFrames(
+  staging: Staging,
+  events: readonly CloudSessionEvent[],
+  readers: CloudDeliverableReaders | undefined
+): Promise<CloudDeliverableRecord[]> {
+  const records: CloudDeliverableRecord[] = [];
+  const docs = cloudCreatedDocs(events);
+  const docIds = new Set(docs.map(({ artifactId }) => artifactId));
+  const artifacts = cloudPublishedArtifacts(events).filter(
+    ({ artifactId }) => !docIds.has(artifactId)
+  );
+  if (readers?.artifact)
+    for (const artifact of artifacts) {
+      const { url, artifactId } = artifact;
+      const result = await readSafely(() =>
+        readers.artifact!({ url, artifactId })
+      );
+      const record: CloudDeliverableRecord = {
+        kind: 'artifact',
+        status: 'error',
+        ...artifact,
+      };
+      records.push(record);
+      let error = artifactProblem(readers.sessionId, result);
+      if (!error && result.status === 'ok') {
+        const urlId = CLAUDE_ARTIFACT_URL.exec(url)![1];
+        const files = result.files.map(({ path, content }) => ({
+          name: `${PUBLISHED_ARTIFACTS_DIR}/${urlId}/${path}`,
+          bytes: Buffer.from(content!, 'base64'),
+        }));
+        error = files.some(({ name }) => collidesWith(name, staging.names))
+          ? 'Its served file names collide with saved outputs.'
+          : staging.refusal(
+              files.reduce((sum, { bytes }) => sum + bytes.length, 0),
+              files.length
+            );
+        if (!error) {
+          for (const { name, bytes } of files) await staging.add(name, bytes);
+          Object.assign(record, {
+            status: 'saved',
+            servedVersion: result.servedVersion,
+            files: files.map(({ name }) => name).sort(),
+          });
+          continue;
+        }
+      }
+      record.error = error;
+    }
+  if (readers?.doc)
+    for (const doc of docs) {
+      const { url, artifactId, title = '' } = doc;
+      const result = await readSafely(() => readers.doc!({ url, artifactId }));
+      const record: CloudDeliverableRecord = {
+        kind: 'doc',
+        status: 'error',
+        ...doc,
+      };
+      records.push(record);
+      const urlId = CLAUDE_ARTIFACT_URL.exec(url)![1];
+      const name = `${CLAUDE_DOCS_DIR}/${urlId}/${safeFileStem(title, 'doc')}.html`;
+      let error: string | undefined;
+      let page: Buffer | undefined;
+      if (result.status !== 'ok') error = result.reason;
+      else if (
+        doc.sessionRevision !== undefined &&
+        result.rev < doc.sessionRevision
+      )
+        error = `claude.ai serves revision ${result.rev}, older than the session's revision ${doc.sessionRevision}.`;
+      else if (collidesWith(name, staging.names))
+        error = 'The doc file name collides with saved outputs.';
+      else
+        try {
+          page = Buffer.from(claudeDocPage(title, result.doc));
+          error = staging.refusal(page.length);
+        } catch (caught) {
+          if (!(caught instanceof MalformedMarkupError)) throw caught;
+          error = `claude.ai served doc markup that is not well-formed: ${caught.message}`;
+        }
+      if (!error && page && result.status === 'ok') {
+        await staging.add(name, page);
+        Object.assign(record, {
+          status: 'saved',
+          servedRevision: result.rev,
+          files: [name],
+        });
+      } else record.error = error;
+    }
+  return records;
+}
+
+/** Saves each widget the task drew as a page named after its title. */
+async function saveWidgets(
+  staging: Staging,
+  events: readonly CloudSessionEvent[]
+): Promise<CloudDeliverableRecord[]> {
+  const records: CloudDeliverableRecord[] = [];
+  const blocked = staging.taken(INLINE_WIDGETS_DIR) !== undefined;
+  for (const { title, code } of cloudShownWidgets(events)) {
+    const stem = safeFileStem(title, 'widget');
+    let name = `${INLINE_WIDGETS_DIR}/${stem}.html`;
+    const page = Buffer.from(inlineWidgetPage(title, code));
+    let error: string | undefined;
+    if (blocked) error = `A saved output is named ${INLINE_WIDGETS_DIR}.`;
+    else {
+      for (let copy = 2; collidesWith(name, staging.names); copy++)
+        name = `${INLINE_WIDGETS_DIR}/${stem}-${copy}.html`;
+      error = staging.refusal(page.length);
+    }
+    if (!error) await staging.add(name, page);
+    records.push({
+      kind: 'widget',
+      ...(title ? { title } : {}),
+      ...(error
+        ? { status: 'error', error }
+        : { status: 'saved', files: [name] }),
+    });
+  }
   return records;
 }

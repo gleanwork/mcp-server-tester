@@ -342,6 +342,130 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
     });
   }, 15_000);
 
+  it("saves a finished task's Artifacts and docs through the source", async () => {
+    await prepared(desktop());
+    const at = new Date().toISOString();
+    const artifact = {
+      url: 'https://claude.ai/artifact/AbCdEfGhIj12',
+      artifactId: '0b4c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d',
+    };
+    const doc = {
+      url: 'https://claude.ai/artifact/DocLinkXyz99',
+      artifactId: '1c5d2e3f-4051-4b6c-9d7e-8f9a0b1c2d3e',
+    };
+    const event = (payload: Record<string, unknown>) => ({
+      source: 'server',
+      created_at: at,
+      payload,
+    });
+    const events = [
+      {
+        source: 'client',
+        created_at: at,
+        payload: { type: 'user', message: { role: 'user', content: PROMPT } },
+      },
+      event({
+        type: 'user',
+        message: { role: 'user', content: [] },
+        tool_use_result: {
+          owned: true,
+          url: artifact.url,
+          artifact_id: artifact.artifactId,
+        },
+      }),
+      event({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'd1',
+              name: 'mcp__Claude_Docs__write',
+              input: { container: { create: { name: 'Plan' } } },
+            },
+          ],
+        },
+      }),
+      event({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'd1',
+              content: JSON.stringify({
+                verdict: 'allow',
+                frame: { slug: doc.artifactId, url: doc.url },
+                created: { verdict: 'allow', minted: doc.artifactId },
+              }),
+            },
+          ],
+        },
+      }),
+      event({ type: 'result' }),
+    ];
+    const asked: unknown[] = [];
+    replies = {
+      listSessions: () => [{ id: 'cse_out', created_at: at }],
+      events: () => events,
+      artifact: (request) => {
+        asked.push(request);
+        return {
+          status: 'ok',
+          servedVersion: 'v1',
+          coworkSessions: ['cse_out'],
+          files: [
+            {
+              path: 'index.html',
+              content: Buffer.from('<p>dash</p>').toString('base64'),
+            },
+          ],
+        };
+      },
+      doc: (request) => {
+        asked.push(request);
+        return { status: 'ok', rev: 1, doc: '<p>Plan</p>' };
+      },
+    };
+    const session = join(
+      host.home,
+      '.mcp-server-tester',
+      'cowork-claude-ai',
+      'local_cse_out'
+    );
+    const { readFile } = await import('node:fs/promises');
+    await vi.waitFor(
+      async () => {
+        await readFile(join(session, 'audit.jsonl'));
+      },
+      { timeout: 8_000, interval: 100 }
+    );
+    expect(asked).toMatchObject([
+      { method: 'artifact', sessionId: 'cse_out', ...artifact },
+      { method: 'doc', sessionId: 'cse_out', ...doc },
+    ]);
+    expect(
+      await readFile(
+        join(
+          session,
+          'outputs',
+          'claude-artifacts',
+          'AbCdEfGhIj12',
+          'index.html'
+        ),
+        'utf8'
+      )
+    ).toBe('<p>dash</p>');
+    expect(
+      await readFile(
+        join(session, 'outputs', 'claude-docs', 'DocLinkXyz99', 'Plan.html'),
+        'utf8'
+      )
+    ).toContain('<p>Plan</p>');
+  }, 15_000);
+
   it("fails preparation when Claude can't load the batch's settings, and dispose restores the source's settings", async () => {
     const prepare = base.prepare;
     base.prepare = vi.fn(

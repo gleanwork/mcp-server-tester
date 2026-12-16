@@ -2909,6 +2909,102 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       await drive(control.close());
     });
 
+    it('reads only Artifacts and docs an observed session published or created', async () => {
+      const artifact = {
+        url: 'https://claude.ai/artifact/AbCdEfGhIj12',
+        artifactId: '0b4c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d',
+      };
+      const doc = {
+        url: 'https://claude.ai/artifact/DocLinkXyz99',
+        artifactId: '1c5d2e3f-4051-4b6c-9d7e-8f9a0b1c2d3e',
+      };
+      const at = new Date().toISOString();
+      const { control, call } = await controller();
+      expect((await call({ method: 'prepare' })).ok).toBe(true);
+      // Unlisted sessions are refused before claude.ai is asked.
+      expect(
+        await call({ method: 'artifact', sessionId: 'cse_made', ...artifact })
+      ).toMatchObject({
+        ok: false,
+        error: 'Session is not source-observed or owned by this controller.',
+      });
+      account.sessions.push({
+        id: 'cse_made',
+        created_at: at,
+        events: [
+          {
+            created_at: at,
+            payload: {
+              type: 'user',
+              message: { role: 'user', content: [] },
+              tool_use_result: {
+                owned: true,
+                url: artifact.url,
+                artifact_id: artifact.artifactId,
+              },
+            },
+          },
+          {
+            created_at: at,
+            payload: {
+              type: 'assistant',
+              message: {
+                role: 'assistant',
+                content: [
+                  {
+                    type: 'tool_use',
+                    id: 'd1',
+                    name: 'mcp__Claude_Docs__write',
+                    input: { container: { create: { name: 'Plan' } } },
+                  },
+                ],
+              },
+            },
+          },
+          {
+            created_at: at,
+            payload: {
+              type: 'user',
+              message: {
+                role: 'user',
+                content: [
+                  {
+                    type: 'tool_result',
+                    tool_use_id: 'd1',
+                    content: JSON.stringify({
+                      verdict: 'allow',
+                      frame: { slug: doc.artifactId, url: doc.url },
+                      created: { verdict: 'allow', minted: doc.artifactId },
+                    }),
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      expect((await call({ method: 'listSessions' })).ok).toBe(true);
+      // A listed session's events must name the Artifact or doc.
+      for (const command of [
+        { method: 'artifact', sessionId: 'cse_made', ...doc },
+        { method: 'doc', sessionId: 'cse_made', ...artifact },
+      ] as const)
+        expect(await call(command)).toMatchObject({ ok: false });
+      // This Chrome serves no browser socket, so the read itself reports why.
+      for (const command of [
+        { method: 'artifact', sessionId: 'cse_made', ...artifact },
+        { method: 'doc', sessionId: 'cse_made', ...doc },
+      ] as const)
+        expect(await call(command)).toMatchObject({
+          ok: true,
+          result: {
+            status: 'error',
+            reason: expect.stringContaining('DevTools port'),
+          },
+        });
+      await drive(control.close());
+    });
+
     it('refuses calls out of order, too large or after close, generically', async () => {
       const { control, call } = await controller();
       expect((await call({ method: 'prepare' })).ok).toBe(true);
