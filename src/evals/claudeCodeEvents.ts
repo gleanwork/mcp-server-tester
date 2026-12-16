@@ -7,6 +7,7 @@ import type { LLMToolCall } from './mstClient/types.js';
  * seen (epoch ms), if known.
  */
 export interface ClaudeMessageEvent {
+  parent_tool_use_id?: string | null;
   type?: string;
   /** The API request's ID, in a session transcript (`req_…`). */
   requestId?: string;
@@ -54,6 +55,11 @@ export function claudeModelCalls(
       };
       calls.set(id, call);
     }
+    if (
+      typeof event.parent_tool_use_id === 'string' &&
+      event.parent_tool_use_id
+    )
+      call.parentToolCallId = event.parent_tool_use_id;
     const message = event.message!;
     if (typeof event.requestId === 'string' && event.requestId)
       call.requestId = event.requestId;

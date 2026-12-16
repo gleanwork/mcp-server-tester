@@ -96,6 +96,42 @@ const nanos = (seconds: number) => `${BigInt(ms(seconds)) * 1_000_000n}`;
 describe('trialSpans', () => {
   const options = { content: false, maxChars: 100 };
 
+  it('nests delegated requests and their tools, falling back to the root for broken links', () => {
+    const result = trial();
+    const transcript = result.transcript!;
+    transcript.modelCalls = [
+      { toolCallIds: ['task'] },
+      { parentToolCallId: 'task', toolCallIds: ['nested'] },
+      { parentToolCallId: 'nested', toolCallIds: ['read'] },
+      { parentToolCallId: 'missing' },
+      { parentToolCallId: 'loop', toolCallIds: ['loop'] },
+    ];
+    transcript.events = ['read', 'nested', 'task', 'loop'].map((id) => ({
+      id,
+      name: id,
+      kind: 'tool_call',
+      source: 'builtin',
+    }));
+    const [
+      root,
+      main,
+      child,
+      grandchild,
+      orphan,
+      cycle,
+      read,
+      nested,
+      task,
+      loop,
+    ] = trialSpans(result, identity, run, options);
+    for (const span of [main, task, orphan, cycle, loop])
+      expect(span!.parentSpanId).toBe(root!.spanId);
+    expect(child!.parentSpanId).toBe(task!.spanId);
+    expect(nested!.parentSpanId).toBe(task!.spanId);
+    expect(grandchild!.parentSpanId).toBe(nested!.spanId);
+    expect(read!.parentSpanId).toBe(nested!.spanId);
+  });
+
   it('traces the agent, its model requests and its tool calls under one root', () => {
     const spans = trialSpans(trial(), identity, run, options);
     expect(spans.map((span) => span.name)).toEqual([

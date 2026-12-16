@@ -747,6 +747,33 @@ export function trialSpans(
     })),
   ];
   if (rootEvents.length) rootSpan.events = rootEvents;
+
+  // A subagent's requests and the tools it calls share the launching tool
+  // as their parent. Resolve by ID, not by completion order.
+  const tools = new Map<string, string>();
+  events.forEach((event, index) => {
+    if (event.id) tools.set(event.id, spanId(traceId, `tool/${index}`));
+  });
+  const parents = new Map<string, string>();
+  for (const call of modelCalls) {
+    if (!call.parentToolCallId) continue;
+    for (const id of call.toolCallIds ?? [])
+      parents.set(id, call.parentToolCallId);
+  }
+  function parentSpan(id?: string): string {
+    if (!id) return root;
+    // Partial or malformed logs must not create dangling links or cycles.
+    const seen = new Set<string>();
+    for (
+      let current: string | undefined = id;
+      current;
+      current = parents.get(current)
+    ) {
+      if (seen.has(current)) return root;
+      seen.add(current);
+    }
+    return tools.get(id) ?? root;
+  }
   return [
     rootSpan,
     ...modelCalls.map((call, index) =>
@@ -754,7 +781,7 @@ export function trialSpans(
         call,
         index,
         traceId,
-        root,
+        parentSpan(call.parentToolCallId),
         start,
         toolNames,
         options,
@@ -766,7 +793,7 @@ export function trialSpans(
         event,
         index,
         traceId,
-        root,
+        parentSpan(event.id && parents.get(event.id)),
         start,
         inferred,
         options,
