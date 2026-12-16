@@ -552,15 +552,22 @@ async function loop(
   await desktop.launch(appPath ?? appName, Boolean(appPath));
   log(`requested ${appName} Desktop launch/focus`);
   await deps.sleep(run.startDelayMs, deps.signal);
-  // A Codex task needs a folder: open the fresh draft in MST's empty, trusted
-  // workspace (without a prompt: fill_query still enters it). ChatGPT Work
-  // makes its own folder: open a new chat from the File menu, since the app
-  // stays on the previous case's conversation.
+  // Open the fresh draft in MST's empty, trusted workspace (without a prompt:
+  // fill_query still enters it), so MST knows where the task's files are. A
+  // ChatGPT Work task opens in Work mode, as ACE opens one
+  // (`codex://threads/new?mode=work&path=`). Without a workspace, open a new
+  // chat from the File menu, since the app stays on the previous case's
+  // conversation.
   const workspace = application === 'chatgpt' ? run.workspace : undefined;
   if (workspace) {
     if (!workspace.startsWith('/') || /[\0\r\n]/.test(workspace))
       throw new DesktopBlockedError('app_unavailable');
-    await desktop.openUrl(`codex://new?path=${encodeURIComponent(workspace)}`);
+    const folder = encodeURIComponent(workspace);
+    await desktop.openUrl(
+      run.chatgptSurface === 'chatgpt-work'
+        ? `codex://threads/new?mode=work&path=${folder}`
+        : `codex://new?path=${folder}`
+    );
     log('opened a new draft in the MST workspace');
     await deps.sleep(3000, deps.signal);
   } else if (application === 'chatgpt' && mode !== 'reset') {

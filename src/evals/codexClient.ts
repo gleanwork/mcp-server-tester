@@ -155,7 +155,8 @@ export const CodexClientSchema = z
     /**
      * The directory Codex runs in, relative to the working directory of the
      * process running the eval. By default an empty temporary directory,
-     * removed afterwards.
+     * removed afterwards. With `concurrency` over 1, each trial runs in its
+     * own copy of it instead, removed afterwards.
      */
     cwd: z.string().min(1).optional().meta({
       'x-defaultDescription':
@@ -516,22 +517,30 @@ async function runCodex(
     | undefined;
   try {
     await linkAuthCacheDirectories(home, options.authCacheDirectories);
-    const cwd =
-      options.cwd !== undefined
-        ? path.resolve(options.cwd)
-        : (workDir = await mkdtemp(path.join(os.tmpdir(), 'mst-workdir-')));
-    if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
-      throw new Error(`codex: cwd ${cwd} is not a directory.`);
-    // What the agent writes there is the trial's (workspaceFiles.ts). Other
-    // trials can run in a configured cwd at the same time, so its changes
-    // can't be told apart.
-    const baseline: WorkspaceBaseline =
-      options.cwd !== undefined
-        ? {
-            unavailable:
-              'the trial ran in the configured cwd, which other trials can change at the same time',
-          }
-        : await snapshotWorkspace(cwd);
+    const configured =
+      options.cwd !== undefined ? path.resolve(options.cwd) : undefined;
+    if (
+      configured !== undefined &&
+      !fs.statSync(configured, { throwIfNoEntry: false })?.isDirectory()
+    )
+      throw new Error(`codex: cwd ${configured} is not a directory.`);
+    // What the agent writes there is the trial's (workspaceFiles.ts). Trials
+    // that run at once in a configured cwd would change each other's files,
+    // so each gets its own copy-on-write copy of it, removed afterwards. One
+    // trial at a time runs in the cwd itself, after the earlier trials' edits.
+    let cwd: string;
+    if (configured === undefined)
+      cwd = workDir = await mkdtemp(path.join(os.tmpdir(), 'mst-workdir-'));
+    else if ((context.evalConfig?.concurrency ?? 1) > 1) {
+      workDir = await mkdtemp(path.join(os.tmpdir(), 'mst-codex-cwd-'));
+      cwd = path.join(workDir, path.basename(configured));
+      await fs.promises.cp(configured, cwd, {
+        recursive: true,
+        verbatimSymlinks: true,
+        mode: fs.constants.COPYFILE_FICLONE,
+      });
+    } else cwd = configured;
+    const baseline: WorkspaceBaseline = await snapshotWorkspace(cwd);
     const hostConfig = context.evalConfig?.telemetry?.host;
     if (hostConfig) receiver = await hostTelemetryReceiver(hostConfig, { env });
     await writeFile(

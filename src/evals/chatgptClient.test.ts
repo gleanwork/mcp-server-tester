@@ -329,9 +329,10 @@ describe('ChatGPT and Codex app sessions', () => {
     await writeFile(join(folder, 'kept.txt'), 'same');
     lifecycle.taskFolder = folder;
     const native = join(home.value, 'rollout-session.jsonl');
+    const turnContext = `{"type":"turn_context","payload":{"cwd":${JSON.stringify(folder)}}}\n`;
     await writeFile(
       native,
-      '{"type":"session_meta","token":"fixture-secret"}\n'
+      '{"type":"session_meta","token":"fixture-secret"}\n' + turnContext
     );
     vi.mocked(runChatgptTurn).mockImplementation(async () => {
       await writeFile(join(folder, 'old.txt'), 'after');
@@ -388,12 +389,79 @@ describe('ChatGPT and Codex app sessions', () => {
       ).toBe('# Plan');
       expect(
         await readFile(join(artifacts!.dir, 'native-session.jsonl'), 'utf8')
-      ).toBe('{"type":"session_meta","token":"[REDACTED]"}\n');
+      ).toBe('{"type":"session_meta","token":"[REDACTED]"}\n' + turnContext);
     } finally {
       await session.close();
       if (artifacts) await rm(artifacts.dir, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    [
+      'ran in another folder',
+      '{"type":"turn_context","payload":{"cwd":"/elsewhere"}}\nnot json "turn_context"\n',
+      'the turn ran in /elsewhere, not the task folder',
+    ],
+    [
+      "doesn't name its folder",
+      '{"type":"turn_context","payload":{}}\n',
+      "the native session doesn't say which folder the turn ran in",
+    ],
+  ])(
+    'keeps no files from a turn whose session %s',
+    async (_name, nativeText, reason) => {
+      const folder = join(home.value, 'workspace');
+      await mkdir(folder);
+      lifecycle.taskFolder = folder;
+      const native = join(home.value, 'rollout-session.jsonl');
+      await writeFile(native, nativeText);
+      vi.mocked(runChatgptTurn).mockImplementation(async () => {
+        await writeFile(join(folder, 'plan.md'), '# Plan');
+        return {
+          success: true,
+          response: 'answer',
+          toolCalls: [],
+          clientMetadata: {
+            ...metadata,
+            artifacts: [
+              {
+                kind: 'transcript',
+                name: 'ChatGPT native session',
+                path: native,
+                contentType: 'application/x-ndjson',
+              },
+            ],
+          },
+        };
+      });
+      const session = await CHATGPT_CLIENT.open!(
+        { config, input: requests()[0]!.input },
+        context
+      );
+      let artifacts: ClientArtifacts | undefined;
+      try {
+        const { result } = await session.run({
+          caseId: 'files',
+          trial: 0,
+          input: { prompt: 'query' },
+        });
+        artifacts = result.artifacts;
+        expect(artifacts!.include).toEqual([
+          'outputs.json',
+          'native-session.jsonl',
+        ]);
+        expect(
+          JSON.parse(
+            await readFile(join(artifacts!.dir, 'outputs.json'), 'utf8')
+          )
+        ).toEqual({ enumeration: 'unavailable', reason, files: [] });
+      } finally {
+        await session.close();
+        if (artifacts)
+          await rm(artifacts.dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('does not collect a duplicate native session trace', async () => {
     lifecycle.traceRoot = join(home.value, 'native-traces');

@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { variantToolMetadata } from './evalConfig.js';
@@ -62,6 +62,7 @@ import {
   limitsBeside,
   snapshotWorkspace,
   withArtifacts,
+  type WorkspaceBaseline,
 } from './workspaceFiles.js';
 
 /**
@@ -485,18 +486,17 @@ function desktopAdapter(
       const traceThread = claimed ? sessionId : undefined;
       // The same holds for the files the turn left and its native session.
       const native = claimed ? nativeSessionPath(result) : undefined;
+      const nativeSession = native
+        ? await readFile(native).catch(() => undefined)
+        : undefined;
       const files = await keepTrialFiles({
         baseline: claimed
-          ? baseline
+          ? await ranInFolder(baseline, nativeSession)
           : {
               unavailable:
                 'no unique native thread was attributed to this trial',
             },
-        ...(native
-          ? {
-              nativeSession: await readFile(native).catch(() => undefined),
-            }
-          : {}),
+        ...(nativeSession ? { nativeSession } : {}),
         secrets,
       });
       const trace = !appSession.rolloutTraceRoot
@@ -681,4 +681,45 @@ function nativeSessionPath(turn: ChatgptTurn): string | undefined {
   return turn.clientMetadata?.artifacts.find(
     (artifact) => artifact.kind === 'transcript'
   )?.path;
+}
+
+/**
+ * `baseline`, if the native session says each of its turns ran in the
+ * baseline's folder (`turn_context.cwd`); otherwise why its files are
+ * unknown. A task the app opened elsewhere wrote its files there.
+ */
+async function ranInFolder(
+  baseline: WorkspaceBaseline,
+  session: Buffer | undefined
+): Promise<WorkspaceBaseline> {
+  if (!('root' in baseline)) return baseline;
+  const folders = new Set<string>();
+  for (const line of session?.toString('utf8').split('\n') ?? []) {
+    if (!line.includes('"turn_context"')) continue;
+    try {
+      const record = JSON.parse(line) as {
+        type?: unknown;
+        payload?: { cwd?: unknown };
+      };
+      if (
+        record.type === 'turn_context' &&
+        typeof record.payload?.cwd === 'string'
+      )
+        folders.add(record.payload.cwd);
+    } catch {
+      // A torn line names no folder.
+    }
+  }
+  if (!folders.size)
+    return {
+      unavailable:
+        "the native session doesn't say which folder the turn ran in",
+    };
+  const canonical = (folder: string) =>
+    realpath(folder).catch(() => resolve(folder));
+  const root = await canonical(baseline.root);
+  for (const folder of folders)
+    if ((await canonical(folder)) !== root)
+      return { unavailable: `the turn ran in ${folder}, not the task folder` };
+  return baseline;
 }

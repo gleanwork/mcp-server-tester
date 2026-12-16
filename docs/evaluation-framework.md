@@ -745,7 +745,8 @@ its path in the folder. `outputs.json` lists each one (`path`, `change`:
 `added` or `modified`, `bytes`, `sha256`) and says whether the folder's files
 are known: `"enumeration": "workspace_snapshot"`, or `"unavailable"` with a
 `reason`, and then no file is kept. The files are unknown when the client has
-no folder MST can read, or the folder or its changes are over the limits: 2,000
+no folder MST can read, the ChatGPT app's session ran somewhere else, or the
+folder or its changes are over the limits: 2,000
 files to hash, 1,024 files and 32 MiB to keep, 16 MiB a file. The client's
 native session log is `native-session.jsonl`. MST never follows a symbolic link
 in the folder, and leaves out hidden names and everything under them

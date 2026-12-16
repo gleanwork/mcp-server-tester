@@ -11,7 +11,8 @@ ACE keeps a ChatGPT Work turn's files this way (scio `python_scio/eval_cli/ace/c
 ## Decision
 
 - **A trial keeps what its agent created or changed in its working folder** under `outputs/`, at its path in the folder, and `outputs.json` lists the files. MST hashes the folder before the prompt is sent and compares after the turn. A file the agent deleted is not recorded.
-- **`outputs.json` says whether the files are known.** `"enumeration": "workspace_snapshot"`, or `"unavailable"` with a `reason`; then no file is kept. They are unknown when the client has no folder MST can read, when the folder is shared with trials that can run at the same time (`codex-cli` with a `cwd`), when the trial wasn't attributed a unique native session, or when the folder or its changes are over the limits. A reader must not take an unavailable enumeration for an empty folder.
+- **`outputs.json` says whether the files are known.** `"enumeration": "workspace_snapshot"`, or `"unavailable"` with a `reason`; then no file is kept. They are unknown when the client has no folder MST can read, when the trial wasn't attributed a unique native session or that session ran in another folder (`turn_context.cwd`), or when the folder or its changes are over the limits. A reader must not take an unavailable enumeration for an empty folder.
+- **Trials that run at once never share a folder.** `codex-cli` with a `cwd` and `concurrency` over 1 runs each trial in its own copy-on-write copy of the `cwd`; one trial at a time runs in the `cwd` itself. The ChatGPT app opens each task in MST's folder, ChatGPT Work in Work mode as ACE does (`codex://threads/new?mode=work&path=`).
 - **A client's native session log is `native-session.jsonl`**: Codex's rollout file for `codex-cli`, the matched native session for `chatgpt` and `codex-app`.
 - **The agent owns the folder.** MST never follows a link in it, reads only regular files, leaves out hidden names, and replaces known credentials in each copy, as in the transcript.
 
@@ -19,10 +20,12 @@ ACE keeps a ChatGPT Work turn's files this way (scio `python_scio/eval_cli/ace/c
 
 - **Copy the whole folder.** A shared folder holds earlier trials' files, and a judge would credit this trial with them.
 - **Fail the trial over a limit.** Its answer is still worth grading; only its files are unknown, and `outputs.json` says so.
+- **Attribute a shared folder's changes from the native session.** Codex's session records the edits its patch tool made, not a file a shell command wrote.
 - **Keep files the agent deleted as deleted entries.** No judge reads them, and ACE doesn't record them.
 
 ## Consequences
 
 - A trial's artifacts hold up to 32 MiB more, inside the copy's 64 MiB; the rollout trace gets what's left.
-- `codex-cli` with a `cwd` keeps no files: a repository task's changes need a diff, which this doesn't make.
-- ChatGPT Work on macOS keeps no files until MST knows its folder.
+- `codex-cli` trials with a `cwd` start from different states: one at a time, each sees the earlier trials' edits; at once, each starts from the `cwd` as it was. Copying a large `cwd` costs time and disk where the filesystem can't clone.
+- A `cwd` with more than 2,000 files to hash keeps no files.
+- A ChatGPT turn whose session names no folder keeps no files.
