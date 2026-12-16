@@ -9,7 +9,9 @@
  * extras out of the result (no plugins, apps, memories, bundled skills,
  * history or update checks). Explicit `authCacheDirectories` may link only
  * dedicated persistent auth state into that home. Nothing secret is passed as
- * an argument. The home and any generated working directory are removed after.
+ * an argument. The home and any generated working directory are removed after,
+ * once the trial has kept the files the agent wrote in a generated working
+ * directory and the session's rollout file (workspaceFiles.ts).
  *
  * The transcript is Codex's own record (see codexTranscript.ts): its streamed events,
  * and the session's rollout file for each model response's usage and the
@@ -82,6 +84,13 @@ import {
   CODEX_REASONING_EFFORTS,
   reasoningEffortOption,
 } from './reasoningEffort.js';
+import {
+  keepTrialFiles,
+  limitsBeside,
+  snapshotWorkspace,
+  withArtifacts,
+  type WorkspaceBaseline,
+} from './workspaceFiles.js';
 
 /** How long a trial may run when the eval sets no `timeout`. */
 const DEFAULT_TIMEOUT_MS = 300_000;
@@ -513,6 +522,16 @@ async function runCodex(
         : (workDir = await mkdtemp(path.join(os.tmpdir(), 'mst-workdir-')));
     if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
       throw new Error(`codex: cwd ${cwd} is not a directory.`);
+    // What the agent writes there is the trial's (workspaceFiles.ts). Other
+    // trials can run in a configured cwd at the same time, so its changes
+    // can't be told apart.
+    const baseline: WorkspaceBaseline =
+      options.cwd !== undefined
+        ? {
+            unavailable:
+              'the trial ran in the configured cwd, which other trials can change at the same time',
+          }
+        : await snapshotWorkspace(cwd);
     const hostConfig = context.evalConfig?.telemetry?.host;
     if (hostConfig) receiver = await hostTelemetryReceiver(hostConfig, { env });
     await writeFile(
@@ -586,16 +605,13 @@ async function runCodex(
     const endedAt = new Date().toISOString();
     const threadId = stream.find((e) => e.event.type === 'thread.started')
       ?.event.thread_id as string | undefined;
-    const transcript = buildCodexTranscript(
-      stream,
-      await findRollout(home, threadId),
-      {
-        servers: labels,
-        ...(options.model ? { model: options.model } : {}),
-        startedAt,
-        endedAt,
-      }
-    );
+    const rollout = await findRollout(home, threadId);
+    const transcript = buildCodexTranscript(stream, rollout, {
+      servers: labels,
+      ...(options.model ? { model: options.model } : {}),
+      startedAt,
+      endedAt,
+    });
     const host =
       receiver && threadId ? await receiver.collect([threadId]) : undefined;
     // As Cowork and Claude Code do: the host's events name each call's
@@ -619,12 +635,21 @@ async function runCodex(
             );
     const durationMs = Date.parse(endedAt) - Date.parse(startedAt);
     const toolMs = transcript.telemetry.toolWallDurationMs;
-    // A copy of its own, redacted: Codex's directory is removed below. The
-    // copy, reported as artifacts, is MST's: it copies it again for the
-    // judges, then removes it (trialArtifacts.ts).
+    // Copies of their own, redacted: Codex's directories are removed below.
+    // The copies, reported as artifacts, are MST's: it copies them again for
+    // the judges, then removes them (trialArtifacts.ts).
+    const files = await keepTrialFiles({
+      baseline,
+      ...(rollout !== undefined ? { nativeSession: rollout } : {}),
+      secrets,
+    });
     const trace = traceDir
-      ? await codexRolloutTrace(traceDir, { secrets })
+      ? await codexRolloutTrace(traceDir, {
+          secrets,
+          limits: limitsBeside(files),
+        })
       : undefined;
+    const artifacts = await withArtifacts(files.artifacts, trace?.artifacts);
     return {
       finalText: transcript.finalText,
       events: transcript.events,
@@ -639,9 +664,10 @@ async function runCodex(
       telemetry: {
         ...transcript.telemetry,
         ...(trace ? { rolloutTrace: trace.telemetry } : {}),
+        workspaceFiles: files.telemetry,
       },
       ...(host ? { hostTelemetry: host } : {}),
-      ...(trace?.artifacts ? { artifacts: trace.artifacts } : {}),
+      artifacts,
       ...(error ? { error } : {}),
       ...(ending ? { ending } : {}),
       ...(failure ? { diagnostics: { failureKind: failure.kind } } : {}),

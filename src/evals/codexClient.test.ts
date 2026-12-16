@@ -67,6 +67,8 @@ const sdk = vi.hoisted(() => ({
   traceQuotesKey: undefined as boolean | undefined,
   /** Hard-link the trial's config.toml into the trace, as a shell could. */
   traceLinksConfig: undefined as boolean | undefined,
+  /** Files the agent writes in its working directory, by their path in it. */
+  writes: undefined as Record<string, string> | undefined,
 }));
 
 /** A rollout trace bundle as Codex writes one for a thread. */
@@ -129,6 +131,11 @@ vi.mock('@openai/codex-sdk', () => ({
             'utf8'
           );
           sdk.homeMode = statSync(join(env.CODEX_HOME!, 'config.toml')).mode;
+          for (const [name, content] of Object.entries(sdk.writes ?? {})) {
+            const file = join(String(sdk.thread!.workingDirectory), name);
+            await mkdir(join(file, '..'), { recursive: true });
+            await writeFile(file, content);
+          }
           if (env.CODEX_ROLLOUT_TRACE_ROOT && !sdk.noTrace) {
             clientTraceDirs.push(join(env.CODEX_ROLLOUT_TRACE_ROOT, '..'));
             const bundle = await writeTraceBundle(
@@ -589,9 +596,58 @@ describe('codex-cli client run', () => {
     expect(existsSync(String(sdk.thread!.workingDirectory))).toBe(false);
     // The rollout trace is kept by default, as a copy: Codex's is gone.
     expect(existsSync(env.CODEX_ROLLOUT_TRACE_ROOT!)).toBe(false);
-    expect(result.artifacts?.include).toEqual([CODEX_ROLLOUT_TRACE_DIR]);
+    expect(result.artifacts?.include).toEqual([
+      'outputs.json',
+      'native-session.jsonl',
+      CODEX_ROLLOUT_TRACE_DIR,
+    ]);
     expect(result.telemetry!.rolloutTrace).toMatchObject({ bundles: 1 });
     await rm(result.artifacts!.dir, { recursive: true, force: true });
+  });
+
+  it('keeps the files the agent wrote in its working directory, and its session', async () => {
+    sdk.writes = { 'report.md': '# Q3 sk-gateway', 'data/rows.csv': 'a,b' };
+    const result = await CODEX_CLIENT.run!(
+      { prompt: 'x', servers: [] },
+      { type: 'codex-cli' },
+      context(GATEWAY)
+    );
+    const dir = result.artifacts!.dir;
+    try {
+      expect(result.artifacts!.include).toEqual([
+        'outputs.json',
+        'outputs',
+        'native-session.jsonl',
+        CODEX_ROLLOUT_TRACE_DIR,
+      ]);
+      // The credential is replaced, as in the transcript.
+      expect(await readFile(join(dir, 'outputs', 'report.md'), 'utf8')).toBe(
+        '# Q3 [REDACTED]'
+      );
+      expect(
+        await readFile(join(dir, 'outputs', 'data', 'rows.csv'), 'utf8')
+      ).toBe('a,b');
+      expect(
+        JSON.parse(await readFile(join(dir, 'outputs.json'), 'utf8'))
+      ).toMatchObject({
+        enumeration: 'workspace_snapshot',
+        files: [
+          { path: 'data/rows.csv', change: 'added', bytes: 3 },
+          { path: 'report.md', change: 'added' },
+        ],
+      });
+      expect(
+        await readFile(join(dir, 'native-session.jsonl'), 'utf8')
+      ).toContain('"call_id":"call_1"');
+      expect(result.telemetry!.workspaceFiles).toMatchObject({
+        enumeration: 'workspace_snapshot',
+        files: 2,
+        nativeSession: { bytes: expect.any(Number) },
+      });
+    } finally {
+      sdk.writes = undefined;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('keeps no rollout trace with rolloutTrace false', async () => {
@@ -602,7 +658,11 @@ describe('codex-cli client run', () => {
     );
     const env = sdk.options!.env as Record<string, string>;
     expect(env).not.toHaveProperty('CODEX_ROLLOUT_TRACE_ROOT');
-    expect(result).not.toHaveProperty('artifacts');
+    expect(result.artifacts?.include).toEqual([
+      'outputs.json',
+      'native-session.jsonl',
+    ]);
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
     expect(result.telemetry).not.toHaveProperty('rolloutTrace');
   });
 
@@ -759,13 +819,19 @@ describe('codex-cli client run', () => {
   });
 
   it('runs in a given cwd, and keeps it', async () => {
-    await CODEX_CLIENT.run!(
+    const result = await CODEX_CLIENT.run!(
       { prompt: 'x', servers: [] },
       { type: 'codex-cli', cwd },
       context(GATEWAY)
     );
     expect(sdk.thread!.workingDirectory).toBe(cwd);
     expect(existsSync(cwd)).toBe(true);
+    // Other trials can change a cwd they share, so its files are unknown.
+    expect(result.telemetry!.workspaceFiles).toMatchObject({
+      enumeration: 'unavailable',
+      reason: expect.stringMatching(/configured cwd/),
+    });
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
   });
 
   it('reports the rollout trace Codex wrote as the trial artifacts', async () => {
@@ -782,7 +848,11 @@ describe('codex-cli client run', () => {
       const env = sdk.options!.env as Record<string, string>;
       expect(result.artifacts).toEqual({
         dir: expect.any(String),
-        include: [CODEX_ROLLOUT_TRACE_DIR],
+        include: [
+          'outputs.json',
+          'native-session.jsonl',
+          CODEX_ROLLOUT_TRACE_DIR,
+        ],
         temporary: true,
       });
       const dir = result.artifacts!.dir;
@@ -852,7 +922,8 @@ describe('codex-cli client run', () => {
     );
     const env = sdk.options!.env as Record<string, string>;
     expect(result.error).toBeUndefined();
-    expect(result).not.toHaveProperty('artifacts');
+    expect(result.artifacts?.include).not.toContain(CODEX_ROLLOUT_TRACE_DIR);
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
     expect(result.telemetry!.rolloutTrace).toEqual({
       bundles: 1,
       notKept:
@@ -871,7 +942,8 @@ describe('codex-cli client run', () => {
     );
     const env = sdk.options!.env as Record<string, string>;
     expect(result.error).toBeUndefined();
-    expect(result).not.toHaveProperty('artifacts');
+    expect(result.artifacts?.include).not.toContain(CODEX_ROLLOUT_TRACE_DIR);
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
     expect(result.telemetry!.rolloutTrace).toEqual({
       bundles: 0,
       notKept: expect.stringMatching(/no rollout trace.*0\.124/),
@@ -888,7 +960,7 @@ describe('codex-cli client run', () => {
     );
     try {
       expect(result.error).toMatch(/timed out/);
-      expect(result.artifacts?.include).toEqual([CODEX_ROLLOUT_TRACE_DIR]);
+      expect(result.artifacts?.include).toContain(CODEX_ROLLOUT_TRACE_DIR);
       expect(result.telemetry!.rolloutTrace).toMatchObject({ bundles: 1 });
     } finally {
       if (result.artifacts)

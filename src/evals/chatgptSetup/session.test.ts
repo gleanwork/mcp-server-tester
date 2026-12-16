@@ -667,6 +667,8 @@ describe('ChatGPT Linux native lifecycle', () => {
       ]);
       expect(session.sessionsRoot).toBe(join(home, '.codex/sessions'));
       expect(session.evidenceDir).toBe(join(home, 'evidence'));
+      // Tasks open in the profile's trusted project, which holds their files.
+      expect(session.taskFolder).toBe('/tmp/ws');
       expect(vi.mocked(installCodexConfig).mock.calls[0]).toEqual([
         expect.objectContaining({
           configPath: join(home, '.codex/config.toml'),

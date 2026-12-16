@@ -87,6 +87,18 @@ against the completed native turn. Linux does not guess mappings from model IDs
 to display labels such as `5.6 Terra Medium`. Linux rejects `clientOptions.configPath`
 (unless it equals `$HOME/.codex/config.toml`) and `chatgptSessionRoot`.
 
+## Files and the native session
+
+Each task opens in one folder MST made for the batch: the profile's trusted
+project on Linux, and an empty trusted folder for the Codex surface on macOS.
+Trials run in it one at a time. MST hashes the folder's files before each
+prompt and, after the turn, keeps the files the task created or changed under
+the trial's [client artifacts](evaluation-framework.md#client-artifacts)
+(`outputs/` and `outputs.json`), with the matched native session file as
+`native-session.jsonl`. ChatGPT Work on macOS picks its own folder, so its
+files are unknown (`"enumeration": "unavailable"`). As with the rollout trace,
+a turn that wasn't uniquely attributed to the trial keeps neither.
+
 ## The native rollout trace
 
 The `chatgpt` client keeps the desktop backend's rollout trace by default.

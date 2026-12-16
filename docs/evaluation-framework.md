@@ -736,6 +736,23 @@ The `codex-cli` client reports Codex's rollout trace unless `rolloutTrace` is
 false ([codex.md](./codex.md#the-rollout-trace)): each model request as Codex
 sent it.
 
+The `codex-cli`, `chatgpt` and `codex-app` clients also report what the agent
+left in its working folder, and the client's native session log
+([ADR 0022](./adr/0022-a-trial-keeps-the-files-its-agent-wrote.md)). Before
+the prompt is sent, MST hashes every regular file in the folder. After the
+turn, it copies each file that is new or whose hash changed to `outputs/`, at
+its path in the folder. `outputs.json` lists each one (`path`, `change`:
+`added` or `modified`, `bytes`, `sha256`) and says whether the folder's files
+are known: `"enumeration": "workspace_snapshot"`, or `"unavailable"` with a
+`reason`, and then no file is kept. The files are unknown when the client has
+no folder MST can read, or the folder or its changes are over the limits: 2,000
+files to hash, 1,024 files and 32 MiB to keep, 16 MiB a file. The client's
+native session log is `native-session.jsonl`. MST never follows a symbolic link
+in the folder, and leaves out hidden names and everything under them
+(`.git/`). Known credentials are replaced in the copies, as in the transcript.
+`telemetry.workspaceFiles` records the enumeration, the files and bytes kept,
+and the native log's bytes or why it wasn't kept.
+
 A copy has limits: 16 MB per file, 64 MB in all, 4,096 entries and 16
 directories deep. A copy that fails (over a limit, or a directory that's gone)
 leaves nothing behind, and the trial is an infrastructure failure

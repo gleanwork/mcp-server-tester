@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -56,6 +57,12 @@ import { removedClientOptions } from './renamedKeys.js';
 import { DEFAULT_COMPUTER_USE_MODEL } from './cowork/computerUseLoop.js';
 import { withClientApp } from './installedApp.js';
 import { keepRolloutTrace } from './rolloutTraceCopy.js';
+import {
+  keepTrialFiles,
+  limitsBeside,
+  snapshotWorkspace,
+  withArtifacts,
+} from './workspaceFiles.js';
 
 /**
  * Why `clientOptions.surface` fails: the surface is the client now (ADR
@@ -401,6 +408,9 @@ function desktopAdapter(
           (target) => target.server
         ),
       ]);
+      // Trials run one at a time in the task folder, so what changes there
+      // during the turn is this trial's (workspaceFiles.ts).
+      const baseline = await snapshotWorkspace(appSession.taskFolder);
       // Eval prompts stay unchanged. Server selection is verified from native calls,
       // not enforced by adding evaluator instructions to the model's context.
       const result = await runChatgptTurn(
@@ -473,6 +483,22 @@ function desktopAdapter(
       // check, may still have requests worth preserving; a thread an earlier
       // trial claimed must never give this trial that trial's prompts.
       const traceThread = claimed ? sessionId : undefined;
+      // The same holds for the files the turn left and its native session.
+      const native = claimed ? nativeSessionPath(result) : undefined;
+      const files = await keepTrialFiles({
+        baseline: claimed
+          ? baseline
+          : {
+              unavailable:
+                'no unique native thread was attributed to this trial',
+            },
+        ...(native
+          ? {
+              nativeSession: await readFile(native).catch(() => undefined),
+            }
+          : {}),
+        secrets,
+      });
       const trace = !appSession.rolloutTraceRoot
         ? undefined
         : traceThread
@@ -482,6 +508,7 @@ function desktopAdapter(
                 'The desktop backend wrote no rollout trace for the attributed native thread.',
               // As the transcript is redacted.
               secrets,
+              limits: limitsBeside(files),
             })
           : {
               telemetry: {
@@ -492,7 +519,7 @@ function desktopAdapter(
             };
       const caseResult: ClientRunResult = {
         ...transcript,
-        ...(trace?.artifacts ? { artifacts: trace.artifacts } : {}),
+        artifacts: await withArtifacts(files.artifacts, trace?.artifacts),
         ...(ending ? { ending } : {}),
         // The native turn's own times, when it was bound.
         ...(session?.startedAt ? { startedAt: session.startedAt } : {}),
@@ -501,6 +528,7 @@ function desktopAdapter(
         ...(result.success ? { llmDurationMs: result.llmDurationMs } : {}),
         telemetry: {
           ...(trace ? { rolloutTrace: trace.telemetry } : {}),
+          workspaceFiles: files.telemetry,
           caseExecution: {
             status: executionTrusted ? 'completed' : 'failed',
             continuation: executionTrusted ? 'allowed' : 'restart',
@@ -644,3 +672,13 @@ export const CODEX_APP_LINUX_CLIENT = desktopClient(
   codexAppLinux
 );
 export const CODEX_APP_CLIENT = desktopClient(CODEX_APP_PRODUCT, codexAppMacos);
+
+/**
+ * The native session file a turn was matched to: on Linux MST's copy of it
+ * (chatgpt/evidence.ts), on macOS the app's own file.
+ */
+function nativeSessionPath(turn: ChatgptTurn): string | undefined {
+  return turn.clientMetadata?.artifacts.find(
+    (artifact) => artifact.kind === 'transcript'
+  )?.path;
+}

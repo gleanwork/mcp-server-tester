@@ -84,6 +84,10 @@ The transcript (`evidence: structured`) is Codex's own record:
 
 A trial that times out, or whose Codex process fails, records what Codex reported until then, with the error.
 
+## Files and the native session
+
+A trial without a `cwd` runs in a working directory of its own, which starts empty and is removed after the trial. Before it's removed, MST keeps the files Codex created or changed there under the trial's [client artifacts](./evaluation-framework.md#client-artifacts) (`outputs/` and `outputs.json`), and the session's rollout file (`$CODEX_HOME/sessions/**/rollout-*-<thread>.jsonl`) as `native-session.jsonl`. With a `cwd`, other trials can change the same directory at the same time, so `outputs.json` says its files are unknown (`"enumeration": "unavailable"`) and none are kept.
+
 ## The rollout trace
 
 The transcript has each model response, but not the request Codex sent for it. By default, MST sets `CODEX_ROLLOUT_TRACE_ROOT` for each trial, and Codex (0.124 or later) writes its rollout trace there: a local diagnostic record of the session, which Codex doesn't upload. It has each model request exactly as Codex sent it (instructions, input items, tool definitions, reasoning settings), each response with its usage and response ID, and the tool calls with their results, in order.

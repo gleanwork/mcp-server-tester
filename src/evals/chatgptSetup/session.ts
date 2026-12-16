@@ -171,6 +171,14 @@ export class ChatgptAppSession {
    * task needs one). ChatGPT Work makes its own. Linux's profile owns its own.
    */
   workspace?: string;
+  /**
+   * The folder each task opens in, which holds the files it writes: the
+   * profile's trusted project on Linux, `workspace` on the macOS Codex
+   * surface. ChatGPT Work on macOS picks its own, which MST doesn't know.
+   */
+  get taskFolder(): string | undefined {
+    return this.workspace ?? this.#profile?.install.trustedProject;
+  }
   /** The app this session runs and its version, which each trial records. */
   app?: ClientApp;
   /** Queries MST submitted, to tell its chats from any others. */
