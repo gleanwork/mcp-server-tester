@@ -13,9 +13,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ARTIFACT_LIMITS } from './allArtifacts.js';
+import type { ClientArtifacts } from './evalFrameworkTypes.js';
+import type { ArtifactLimits } from './rolloutTraceCopy.js';
 import { copyArtifacts } from './trialArtifacts.js';
 import {
   WORKSPACE_LIMITS,
+  keepTrialEvidence,
   keepTrialFiles,
   limitsBeside,
   snapshotWorkspace,
@@ -91,6 +94,37 @@ describe('snapshotWorkspace', () => {
         snapshotDirectories: 1,
       })
     ).toEqual({ unavailable: 'the folder has more than 1 directories' });
+  });
+
+  it('walks no deeper than the artifact copy keeps under outputs/', async () => {
+    // As deep as the walk goes: the kept file is one directory deeper, under
+    // outputs/, and the artifact copy still takes it.
+    const dirs = Array.from(
+      { length: WORKSPACE_LIMITS.depth },
+      (_, i) => `d${i}`
+    );
+    const baseline = await snapshotWorkspace(folder);
+    await mkdir(join(folder, ...dirs), { recursive: true });
+    await writeFile(join(folder, ...dirs, 'deep.md'), 'deep');
+    const files = await keep({ baseline });
+    expect(files.manifest.files.map((file) => file.path)).toEqual([
+      `${dirs.join('/')}/deep.md`,
+    ]);
+    const target = join(root, 'copy');
+    await copyArtifacts(files.artifacts, target);
+    expect(
+      await readFile(join(target, 'outputs', ...dirs, 'deep.md'), 'utf8')
+    ).toBe('deep');
+    // One more is as deep as the copy allows: the files are unknown, and the
+    // trial isn't failed.
+    await mkdir(join(folder, ...dirs, 'one-more'));
+    await writeFile(join(folder, ...dirs, 'one-more', 'deeper.md'), 'x');
+    expect(ARTIFACT_LIMITS.depth).toBe(WORKSPACE_LIMITS.depth + 1);
+    expect((await keep({ baseline })).manifest).toEqual({
+      enumeration: 'unavailable',
+      reason: `the folder is more than ${WORKSPACE_LIMITS.depth} directories deep`,
+      files: [],
+    });
   });
 
   it("leaves out a file it can't open", async () => {
@@ -207,6 +241,23 @@ describe('keepTrialFiles', () => {
     }
   });
 
+  it('keeps no files when replacing credentials takes a file over the limit', async () => {
+    const baseline = await snapshotWorkspace(folder);
+    // 24 bytes, and 30 once each 8-byte key is `[REDACTED]`.
+    await writeFile(join(folder, 'a'), 'key-1234'.repeat(3));
+    const files = await keep({
+      baseline,
+      secrets: ['key-1234'],
+      limits: { ...WORKSPACE_LIMITS, fileBytes: 25 },
+    });
+    expect(files.manifest).toEqual({
+      enumeration: 'unavailable',
+      reason: 'a is over 25 bytes once credentials are replaced',
+      files: [],
+    });
+    expect(files.artifacts.include).toEqual(['outputs.json']);
+  });
+
   it("doesn't keep a native log over the limit, and leaves the files its room", async () => {
     const baseline = await snapshotWorkspace(folder);
     await writeFile(join(folder, 'a'), 'aaaa');
@@ -262,5 +313,111 @@ describe('withArtifacts', () => {
       totalBytes: ARTIFACT_LIMITS.totalBytes - files.used.bytes,
       entries: ARTIFACT_LIMITS.entries - files.used.entries - 1,
     });
+  });
+});
+
+describe('keepTrialEvidence', () => {
+  async function traceCopy(): Promise<ClientArtifacts> {
+    const dir = await mkdtemp(join(tmpdir(), 'mst-trace-'));
+    await mkdir(join(dir, 'codex-rollout-trace'));
+    await writeFile(join(dir, 'codex-rollout-trace', 'a'), 'a');
+    return { dir, include: ['codex-rollout-trace'], temporary: true };
+  }
+
+  it('keeps the files and the trace in one directory, in the limits left', async () => {
+    const baseline = await snapshotWorkspace(folder);
+    await writeFile(join(folder, 'a.md'), 'a');
+    let given: ArtifactLimits | undefined;
+    const evidence = await keepTrialEvidence({
+      baseline,
+      keepTrace: async (limits) => {
+        given = limits;
+        return {
+          artifacts: await traceCopy(),
+          telemetry: { bundles: 1, files: 1, bytes: 1 },
+        };
+      },
+    });
+    try {
+      expect(evidence.artifacts!.include).toEqual([
+        'outputs.json',
+        'outputs',
+        'codex-rollout-trace',
+      ]);
+      expect(given!.totalBytes).toBeLessThan(ARTIFACT_LIMITS.totalBytes);
+      expect(evidence.workspaceFiles).toMatchObject({
+        enumeration: 'workspace_snapshot',
+        files: 1,
+      });
+      expect(evidence.rolloutTrace).toEqual({ bundles: 1, files: 1, bytes: 1 });
+    } finally {
+      await rm(evidence.artifacts!.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never fails when it can't keep the files, and keeps the trace alone", async () => {
+    const baseline = await snapshotWorkspace(folder);
+    const trace = await traceCopy();
+    let given: ArtifactLimits | undefined;
+    // A native log Buffer.from can't take makes keeping the files throw.
+    const evidence = await keepTrialEvidence({
+      baseline,
+      nativeSession: 1 as unknown as string,
+      keepTrace: async (limits) => {
+        given = limits;
+        return { artifacts: trace, telemetry: { bundles: 1 } };
+      },
+    });
+    try {
+      expect(given).toEqual(ARTIFACT_LIMITS);
+      expect(evidence).toEqual({
+        artifacts: trace,
+        workspaceFiles: {
+          enumeration: 'unavailable',
+          files: 0,
+          bytes: 0,
+          reason: "MST couldn't keep the trial's files (ERR_INVALID_ARG_TYPE)",
+          nativeSession: {
+            notKept:
+              "MST couldn't keep the trial's files (ERR_INVALID_ARG_TYPE).",
+          },
+        },
+        rolloutTrace: { bundles: 1 },
+      });
+    } finally {
+      await rm(trace.dir, { recursive: true, force: true });
+    }
+    // With no trace, nothing at all.
+    expect(
+      await keepTrialEvidence({
+        baseline,
+        nativeSession: 1 as unknown as string,
+      })
+    ).toEqual({ workspaceFiles: expect.objectContaining({ files: 0 }) });
+  });
+
+  it("never fails when it can't put the files and the trace together", async () => {
+    const baseline = await snapshotWorkspace(folder);
+    const copy = await traceCopy();
+    // An entry the trace's copy doesn't have can't be moved.
+    const trace = { ...copy, include: [...copy.include, 'gone'] };
+    const evidence = await keepTrialEvidence({
+      baseline,
+      keepTrace: async () => ({
+        artifacts: trace,
+        telemetry: { bundles: 2, files: 1, bytes: 1 },
+      }),
+    });
+    expect(evidence).toEqual({
+      workspaceFiles: expect.objectContaining({
+        enumeration: 'unavailable',
+        reason: "MST couldn't keep the trial's files (ENOENT)",
+      }),
+      rolloutTrace: {
+        bundles: 2,
+        notKept: "MST couldn't keep the trial's files (ENOENT).",
+      },
+    });
+    expect(existsSync(trace.dir)).toBe(false);
   });
 });

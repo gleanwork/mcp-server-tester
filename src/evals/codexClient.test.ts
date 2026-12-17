@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import {
   chmod,
   link,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -13,6 +14,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { parse } from 'smol-toml';
@@ -853,7 +855,7 @@ describe('codex-cli client run', () => {
     let copy = '';
     const result = await CODEX_CLIENT.run!(
       { prompt: 'x', servers: [] },
-      { type: 'codex-cli', cwd },
+      { type: 'codex-cli', cwd, sandbox: 'workspace-write' },
       { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
     );
     try {
@@ -896,7 +898,7 @@ describe('codex-cli client run', () => {
     try {
       const result = await CODEX_CLIENT.run!(
         { prompt: 'x', servers: [] },
-        { type: 'codex-cli', cwd },
+        { type: 'codex-cli', cwd, sandbox: 'danger-full-access' },
         { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
       );
       await rm(result.artifacts!.dir, { recursive: true, force: true });
@@ -904,6 +906,101 @@ describe('codex-cli client run', () => {
       sdk.onTurn = undefined;
     }
     expect(seen).toEqual(['ref', 'missing.md']);
+  });
+
+  it('copies the folder a linked cwd names, not the link', async () => {
+    const real = join(cwd, 'real');
+    await mkdir(real);
+    await writeFile(join(real, 'notes.md'), 'before');
+    const linked = join(cwd, 'linked');
+    await symlink(real, linked);
+    sdk.writes = { 'notes.md': 'after' };
+    let wasLink: boolean | undefined;
+    sdk.onTurn = async () => {
+      wasLink = (
+        await lstat(String(sdk.thread!.workingDirectory))
+      ).isSymbolicLink();
+    };
+    try {
+      const result = await CODEX_CLIENT.run!(
+        { prompt: 'x', servers: [] },
+        { type: 'codex-cli', cwd: linked, sandbox: 'workspace-write' },
+        { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
+      );
+      await rm(result.artifacts!.dir, { recursive: true, force: true });
+      expect(basename(String(sdk.thread!.workingDirectory))).toBe('linked');
+    } finally {
+      sdk.writes = undefined;
+      sdk.onTurn = undefined;
+    }
+    expect(wasLink).toBe(false);
+    // The trial's edit went to its copy, not to the folder the link names.
+    expect(await readFile(join(real, 'notes.md'), 'utf8')).toBe('before');
+  });
+
+  it('runs concurrent trials in the cwd itself when the sandbox is read-only', async () => {
+    const result = await CODEX_CLIENT.run!(
+      { prompt: 'x', servers: [] },
+      { type: 'codex-cli', cwd, sandbox: 'read-only' },
+      { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
+    );
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
+    expect(sdk.thread!.workingDirectory).toBe(cwd);
+    expect(sdk.thread!.sandboxMode).toBe('read-only');
+  });
+
+  it("says which cwd it couldn't copy, and what to do", async () => {
+    // A socket in the cwd, which no copy takes.
+    const server = createServer();
+    await new Promise<void>((done) => server.listen(join(cwd, 'socket'), done));
+    sdk.thread = undefined;
+    try {
+      await expect(
+        CODEX_CLIENT.run!(
+          { prompt: 'x', servers: [] },
+          { type: 'codex-cli', cwd, sandbox: 'workspace-write' },
+          { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
+        )
+      ).rejects.toThrow(
+        new RegExp(
+          `^codex: couldn't copy cwd ${cwd} for a trial that runs at the same time as others \\(.+\\)\\. Remove what can't be copied, such as a FIFO or socket, from it, or run its trials one at a time \\(concurrency 1\\)\\.$`
+        )
+      );
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+    expect(sdk.thread).toBeUndefined();
+  });
+
+  it("keeps the finished turn's result when it can't keep its files", async () => {
+    const before = process.env.TMPDIR;
+    // After the turn, nothing can be made in the temporary directory, as on
+    // a full disk.
+    sdk.onTurn = async () => {
+      process.env.TMPDIR = join(cwd, 'gone');
+    };
+    let result: Awaited<ReturnType<NonNullable<typeof CODEX_CLIENT.run>>>;
+    try {
+      result = await CODEX_CLIENT.run!(
+        { prompt: 'x', servers: [] },
+        { type: 'codex-cli' },
+        context(GATEWAY)
+      );
+    } finally {
+      sdk.onTurn = undefined;
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+    }
+    expect(result.error).toBeUndefined();
+    expect(result.finalText).toBe('Done.');
+    expect(result.artifacts).toBeUndefined();
+    expect(result.telemetry).toMatchObject({
+      workspaceFiles: {
+        enumeration: 'unavailable',
+        reason: "MST couldn't keep the trial's files (ENOENT)",
+      },
+      rolloutTrace: { notKept: expect.any(String) },
+    });
   });
 
   it('reports the rollout trace Codex wrote as the trial artifacts', async () => {

@@ -396,6 +396,48 @@ describe('ChatGPT and Codex app sessions', () => {
     }
   });
 
+  it("keeps the finished turn's result when it can't keep its files", async () => {
+    const folder = join(home.value, 'workspace');
+    await mkdir(folder);
+    lifecycle.taskFolder = folder;
+    const before = process.env.TMPDIR;
+    vi.mocked(runChatgptTurn).mockImplementation(async () => {
+      // Nothing can be made in the temporary directory, as on a full disk.
+      process.env.TMPDIR = join(home.value, 'gone');
+      return {
+        success: true,
+        response: 'answer',
+        toolCalls: [],
+        clientMetadata: metadata,
+      };
+    });
+    const session = await CHATGPT_CLIENT.open!(
+      { config, input: requests()[0]!.input },
+      context
+    );
+    try {
+      const { result } = await session.run({
+        caseId: 'files',
+        trial: 0,
+        input: { prompt: 'query' },
+      });
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+      expect(result.finalText).toBe('answer');
+      expect(result.artifacts).toBeUndefined();
+      expect(result.telemetry).toMatchObject({
+        workspaceFiles: {
+          enumeration: 'unavailable',
+          reason: "MST couldn't keep the trial's files (ENOENT)",
+        },
+      });
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+      await session.close();
+    }
+  });
+
   it.each([
     [
       'ran in another folder',

@@ -172,12 +172,13 @@ MST checks the eval's servers before it touches the app
 ready, MST doesn't stop, reconfigure or restart ChatGPT, and each trial of the
 batch ends as a retryable setup failure.
 
-Before each case, MST chooses File > New Chat itself, since the app stays on
-the previous case's conversation, and the planner pastes the query rather than
+Before each case, MST opens a new draft itself, since the app stays on the
+previous case's conversation, and the planner pastes the query rather than
 typing it. MST opens each draft in an empty, trusted folder it creates for
 the run and removes afterwards: a ChatGPT Work task in Work mode, as ACE opens
 one (`codex://threads/new?mode=work&path=<folder>`), and a `codex-app` task
-with `codex://new?path=<folder>`.
+with `codex://new?path=<folder>`. Only without that folder does MST choose
+File > New Chat instead.
 
 When a case stalls, its chat is still mid-turn, and ChatGPT answers MST's quit
 with "Quit ChatGPT? Active local chats on this machine will be interrupted".

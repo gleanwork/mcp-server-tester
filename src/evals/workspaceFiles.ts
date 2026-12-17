@@ -2,11 +2,10 @@
  * The files an agent created or changed in its working folder during one
  * trial, and its client's native session log, kept with the trial's client
  * artifacts so judges read them (evaluation-framework.md, "Client
- * artifacts"). It's how ACE keeps a ChatGPT Work turn's files (scio
- * python_scio/eval_cli/ace/chatgpt_work_evidence.py): before the prompt is
- * sent, MST hashes every file in the folder; after the turn, it copies each
- * file that's new or whose hash changed to `outputs/`, at its path in the
- * folder. `outputs.json` lists them, and says when the folder's files are
+ * artifacts"). It's how ACE keeps a ChatGPT Work turn's files: before the
+ * prompt is sent, MST hashes every file in the folder; after the turn, it
+ * copies each file that's new or whose hash changed to `outputs/`, at its
+ * path in the folder. `outputs.json` lists them, and says when the folder's files are
  * unknown (`"enumeration": "unavailable"`, with a `reason`): MST had no
  * folder or no baseline of it, or the folder or its changes are over the
  * limits. Then no file is kept, so no one takes a folder MST couldn't read
@@ -37,7 +36,7 @@ import path from 'node:path';
 import { ARTIFACT_LIMITS } from './allArtifacts.js';
 import { redactClientSecretBytes } from './clientSecrets.js';
 import type { ClientArtifacts } from './evalFrameworkTypes.js';
-import type { ArtifactLimits } from './rolloutTraceCopy.js';
+import type { ArtifactLimits, KeptRolloutTrace } from './rolloutTraceCopy.js';
 
 /** Where the trial's artifacts keep the files the agent created or changed. */
 const WORKSPACE_OUTPUTS_DIR = 'outputs';
@@ -51,8 +50,12 @@ export const WORKSPACE_LIMITS = {
   snapshotFiles: 2000,
   /** Directories a baseline walks. */
   snapshotDirectories: 1024,
-  /** Directories below the folder. */
-  depth: 16,
+  /**
+   * Directories below the folder. The files are kept under `outputs/`, one
+   * directory deeper than in the folder, and the artifact copy allows
+   * `ARTIFACT_LIMITS.depth` (trialArtifacts.ts).
+   */
+  depth: ARTIFACT_LIMITS.depth - 1,
   /** Files kept: the judge sandbox's limit. */
   files: 1024,
   /** Bytes in one file kept, and in the native log. */
@@ -190,10 +193,13 @@ async function listFiles(
   return files;
 }
 
+const codeOf = (error: unknown) =>
+  error instanceof Error && 'code' in error ? String(error.code) : 'error';
+
 const unavailableReason = (error: unknown) =>
   error instanceof Unavailable
     ? error.message
-    : `MST couldn't read the folder (${error instanceof Error && 'code' in error ? String(error.code) : 'error'})`;
+    : `MST couldn't read the folder (${codeOf(error)})`;
 
 /**
  * The files in `root` and their hashes, before the trial's prompt is sent.
@@ -238,6 +244,11 @@ async function changedFiles(
         `the agent created or changed more than ${limits.files} files`
       );
     const content = redactClientSecretBytes(read, secrets);
+    // A credential's replacement can be longer than the credential.
+    if (content.length > limits.fileBytes)
+      throw new Unavailable(
+        `${relative} is over ${limits.fileBytes} bytes once credentials are replaced`
+      );
     total += content.length;
     if (total > budget)
       throw new Unavailable(
@@ -415,4 +426,78 @@ export async function withArtifacts(
     ...kept,
     include: [...new Set([...kept.include, ...other.include])],
   };
+}
+
+/** What a trial keeps of its files and its rollout trace. */
+interface KeptTrialEvidence {
+  /** Absent when MST kept nothing (a full disk, say). */
+  readonly artifacts?: ClientArtifacts;
+  readonly workspaceFiles: KeptTrialFiles['telemetry'];
+  readonly rolloutTrace?: KeptRolloutTrace['telemetry'];
+}
+
+/** `telemetry.workspaceFiles` when MST couldn't keep the files at all. */
+function filesNotKept(error: unknown): KeptTrialFiles['telemetry'] {
+  const reason = `MST couldn't keep the trial's files (${codeOf(error)})`;
+  return {
+    enumeration: 'unavailable',
+    files: 0,
+    bytes: 0,
+    reason,
+    nativeSession: { notKept: `${reason}.` },
+  };
+}
+
+/**
+ * The trial's files ({@link keepTrialFiles}) and, in the same directory,
+ * what `keepTrace` keeps of its rollout trace in the limits they leave.
+ * Never fails, so a finished turn keeps its transcript and result: when MST
+ * can't keep the files (a full disk, say), `workspaceFiles` is
+ * `unavailable` with why, and the trace, if kept, is the trial's only
+ * artifacts; when it can't put the two together, neither is kept and both
+ * telemetries say why.
+ */
+export async function keepTrialEvidence(
+  options: Parameters<typeof keepTrialFiles>[0] & {
+    readonly keepTrace?: (
+      limits: ArtifactLimits
+    ) => Promise<KeptRolloutTrace | undefined>;
+  }
+): Promise<KeptTrialEvidence> {
+  const { keepTrace, ...keep } = options;
+  let files: KeptTrialFiles;
+  try {
+    files = await keepTrialFiles(keep);
+  } catch (error) {
+    const trace = await keepTrace?.(ARTIFACT_LIMITS);
+    return {
+      ...(trace?.artifacts ? { artifacts: trace.artifacts } : {}),
+      workspaceFiles: filesNotKept(error),
+      ...(trace ? { rolloutTrace: trace.telemetry } : {}),
+    };
+  }
+  const trace = await keepTrace?.(limitsBeside(files));
+  try {
+    return {
+      artifacts: await withArtifacts(files.artifacts, trace?.artifacts),
+      workspaceFiles: files.telemetry,
+      ...(trace ? { rolloutTrace: trace.telemetry } : {}),
+    };
+  } catch (error) {
+    await rm(files.artifacts.dir, { recursive: true, force: true });
+    const workspaceFiles = filesNotKept(error);
+    return {
+      workspaceFiles,
+      ...(trace
+        ? {
+            rolloutTrace: {
+              ...(trace.telemetry.bundles !== undefined
+                ? { bundles: trace.telemetry.bundles }
+                : {}),
+              notKept: `${workspaceFiles.reason}.`,
+            },
+          }
+        : {}),
+    };
+  }
 }

@@ -56,12 +56,10 @@ import {
 import { removedClientOptions } from './renamedKeys.js';
 import { DEFAULT_COMPUTER_USE_MODEL } from './cowork/computerUseLoop.js';
 import { withClientApp } from './installedApp.js';
-import { keepRolloutTrace } from './rolloutTraceCopy.js';
+import { keepRolloutTrace, type ArtifactLimits } from './rolloutTraceCopy.js';
 import {
-  keepTrialFiles,
-  limitsBeside,
+  keepTrialEvidence,
   snapshotWorkspace,
-  withArtifacts,
   type WorkspaceBaseline,
 } from './workspaceFiles.js';
 
@@ -489,7 +487,9 @@ function desktopAdapter(
       const nativeSession = native
         ? await readFile(native).catch(() => undefined)
         : undefined;
-      const files = await keepTrialFiles({
+      // Never fails: a turn that finished keeps its result.
+      const traceRoot = appSession.rolloutTraceRoot;
+      const kept = await keepTrialEvidence({
         baseline: claimed
           ? await ranInFolder(baseline, nativeSession)
           : {
@@ -498,28 +498,31 @@ function desktopAdapter(
             },
         ...(nativeSession ? { nativeSession } : {}),
         secrets,
+        ...(traceRoot
+          ? {
+              keepTrace: async (limits: ArtifactLimits) =>
+                traceThread
+                  ? keepRolloutTrace(traceRoot, {
+                      rootThreadId: traceThread,
+                      noTrace:
+                        'The desktop backend wrote no rollout trace for the attributed native thread.',
+                      // As the transcript is redacted.
+                      secrets,
+                      limits,
+                    })
+                  : {
+                      telemetry: {
+                        bundles: 0,
+                        notKept:
+                          'No unique native thread was attributed to this trial.',
+                      },
+                    },
+            }
+          : {}),
       });
-      const trace = !appSession.rolloutTraceRoot
-        ? undefined
-        : traceThread
-          ? await keepRolloutTrace(appSession.rolloutTraceRoot, {
-              rootThreadId: traceThread,
-              noTrace:
-                'The desktop backend wrote no rollout trace for the attributed native thread.',
-              // As the transcript is redacted.
-              secrets,
-              limits: limitsBeside(files),
-            })
-          : {
-              telemetry: {
-                bundles: 0,
-                notKept:
-                  'No unique native thread was attributed to this trial.',
-              },
-            };
       const caseResult: ClientRunResult = {
         ...transcript,
-        artifacts: await withArtifacts(files.artifacts, trace?.artifacts),
+        ...(kept.artifacts ? { artifacts: kept.artifacts } : {}),
         ...(ending ? { ending } : {}),
         // The native turn's own times, when it was bound.
         ...(session?.startedAt ? { startedAt: session.startedAt } : {}),
@@ -527,8 +530,8 @@ function desktopAdapter(
         durationMs: Date.now() - started,
         ...(result.success ? { llmDurationMs: result.llmDurationMs } : {}),
         telemetry: {
-          ...(trace ? { rolloutTrace: trace.telemetry } : {}),
-          workspaceFiles: files.telemetry,
+          ...(kept.rolloutTrace ? { rolloutTrace: kept.rolloutTrace } : {}),
+          workspaceFiles: kept.workspaceFiles,
           caseExecution: {
             status: executionTrusted ? 'completed' : 'failed',
             continuation: executionTrusted ? 'allowed' : 'restart',

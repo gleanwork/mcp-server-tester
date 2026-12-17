@@ -747,12 +747,23 @@ are known: `"enumeration": "workspace_snapshot"`, or `"unavailable"` with a
 `reason`, and then no file is kept. The files are unknown when the client has
 no folder MST can read, the ChatGPT app's session ran somewhere else, or the
 folder or its changes are over the limits: 2,000
-files to hash, 1,024 files and 32 MiB to keep, 16 MiB a file. The client's
+files to hash, 1,024 directories and 15 directories deep to walk (a kept file
+is one deeper, under `outputs/`, and the copy below allows 16), 1,024 files
+and 32 MiB to keep, 16 MiB a file once credentials are replaced. A trial that
+can't keep its files at all (a full disk, say) keeps its result, and
+`telemetry.workspaceFiles` says why. The client's
 native session log is `native-session.jsonl`. MST never follows a symbolic link
 in the folder, and leaves out hidden names and everything under them
 (`.git/`). Known credentials are replaced in the copies, as in the transcript.
 `telemetry.workspaceFiles` records the enumeration, the files and bytes kept,
 and the native log's bytes or why it wasn't kept.
+
+The two `outputs.json` files differ, so a judge that reads them handles both.
+A first-party Cowork task's is `{ root, files: [{ path, source, status, bytes }] }`:
+the output paths the task named, each with whether MST could save it. The
+`codex-cli`, `chatgpt` and `codex-app` clients' is
+`{ enumeration, reason, files: [{ path, change, bytes, sha256 }] }`: every
+file the agent created or changed, or why they're unknown.
 
 A copy has limits: 16 MB per file, 64 MB in all, 4,096 entries and 16
 directories deep. A copy that fails (over a limit, or a directory that's gone)
