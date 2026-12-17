@@ -438,17 +438,24 @@ export async function readCloudArtifact(
             throw new Error(
               `the Artifact frame read failed: ${exception?.text ?? 'no result'}`
             );
-          const editors = (lastEdit as { cowork?: unknown } | undefined)
-            ?.cowork;
+          // claude.ai lists a Cowork session that published under `chat`
+          // (Dec 2026); earlier, under `cowork`.
+          const edits = (lastEdit ?? {}) as {
+            cowork?: unknown;
+            chat?: unknown;
+          };
+          const editors = [edits.cowork, edits.chat].flatMap(
+            (ids): unknown[] => (Array.isArray(ids) ? (ids as unknown[]) : [])
+          );
           return {
             status: 'ok',
             ...(typeof title === 'string'
               ? { title: title.slice(0, 1024) }
               : {}),
             servedVersion: version,
-            coworkSessions: Array.isArray(editors)
-              ? editors.filter((id): id is string => typeof id === 'string')
-              : [],
+            coworkSessions: editors.filter(
+              (id): id is string => typeof id === 'string'
+            ),
             files: value as {
               path: string;
               content?: string;
@@ -465,9 +472,18 @@ export async function readCloudArtifact(
   }
 }
 
+type SyncReply = { body?: { data?: Record<string, unknown> } };
+
+/**
+ * A doc reply that only patches markup the page already has: its root names
+ * the revision it starts from, or it elides blocks as a `gap`.
+ */
+const PARTIAL_DOC = /^<doc\b[^>]*\ssinceRev=|<gap[\s/>]/;
+
 /**
  * The doc in one sync socket frame, when the frame is the server's complete
- * reply for this doc.
+ * reply for this doc: the page's first frame (`phase: "first"`, Dec 2026) or
+ * a command's reply. A partial reply is not the doc.
  */
 function docSnapshot(
   payloadData: unknown,
@@ -481,13 +497,21 @@ function docSnapshot(
   }
   const { slug, payload } = (frame ?? {}) as {
     slug?: unknown;
-    payload?: { body?: { body?: { data?: Record<string, unknown> } } };
+    payload?: {
+      phase?: unknown;
+      first?: { reply?: SyncReply };
+      body?: SyncReply;
+    };
   };
-  const data = payload?.body?.body?.data;
+  const data =
+    payload?.phase === 'first'
+      ? payload.first?.reply?.body?.data
+      : payload?.body?.body?.data;
   if (
     slug !== artifactId ||
     data?.complete !== true ||
     typeof data.doc !== 'string' ||
+    PARTIAL_DOC.test(data.doc) ||
     typeof data.rev !== 'number' ||
     !Number.isInteger(data.rev)
   )

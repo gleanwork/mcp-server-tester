@@ -122,7 +122,8 @@ function artifactPage(options: {
     ver: 'v7',
     title: 'Dashboard',
     files: [{ path: 'index.html' }, { path: 'assets/app 1.js' }],
-    last_edit: { cowork: ['cse_task', 7] },
+    // claude.ai has listed a Cowork session under both.
+    last_edit: { cowork: ['cse_task', 7], chat: ['cse_published'] },
   };
   return (browser: FakeBrowser, sent: Sent): unknown => {
     // A frame that refuses auto-attach is still read.
@@ -242,7 +243,7 @@ describe('claude.ai frame reads', () => {
       status: 'ok',
       title: 'Dashboard',
       servedVersion: 'v7',
-      coworkSessions: ['cse_task'],
+      coworkSessions: ['cse_task', 'cse_published'],
       files: [
         {
           path: 'index.html',
@@ -489,6 +490,35 @@ describe('claude.ai frame reads', () => {
       slug,
       payload: { body: { body: { data: { complete, doc, rev } } } },
     });
+
+  it("reads a doc from the page's first frame and skips partial replies", async () => {
+    // As claude.ai's sync socket sent them (Dec 2026): the page's first frame
+    // holds the doc; a later command reply patches it since a revision.
+    const first = (doc: string, phase = 'first') =>
+      JSON.stringify({
+        slug: ID,
+        payload: {
+          phase,
+          first: {
+            reply: { body: { data: { rev: 4, doc, complete: true } } },
+          },
+        },
+      });
+    FakeBrowser.script = docPage({
+      frames: [
+        JSON.stringify({ slug: ID, payload: { phase: 'first' } }),
+        first('<doc>stale</doc>', 'snapshot'),
+        first('<doc node="n" rev="4" sinceRev="4" complete="1"></doc>'),
+        snapshot(ID, 4, '<doc rev="4"><gap blocks="8"/></doc>'),
+        first('<doc rev="4" complete="1"><p><t>Plan</t></p></doc>'),
+      ],
+    });
+    await expect(readCloudDoc(PORT, REF)).resolves.toEqual({
+      status: 'ok',
+      rev: 4,
+      doc: '<doc rev="4" complete="1"><p><t>Plan</t></p></doc>',
+    });
+  });
 
   it("reads a doc's complete snapshot from its sync socket", async () => {
     FakeBrowser.script = docPage({
