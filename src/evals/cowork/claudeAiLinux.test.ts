@@ -271,6 +271,38 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
     });
   }, 10_000);
 
+  it('binds the session Claude stored without the prompt surrounding whitespace, never another prompt', async () => {
+    const wrapper = desktop();
+    await prepared(wrapper);
+    await wrapper.submit(` ${PROMPT}\n`, { deadlineAt: Date.now() + 10_000 });
+    const dir = join(host.home, 'trimmed');
+    await mkdir(dir);
+    await writeFile(
+      join(dir, 'audit.jsonl'),
+      `${JSON.stringify({ type: 'result', subtype: 'success', result: 'Done', is_error: false })}\n`
+    );
+    const transcript = (initialMessage: string) =>
+      parseClaudeTranscript({
+        id: 'local_cse_trimmed',
+        sessionDir: dir,
+        metadataPath: join(dir, 'metadata.json'),
+        metadata: { sessionId: 'cse_trimmed', initialMessage },
+        statMtimeMs: 0,
+      });
+    await expect(
+      wrapper.bindSession!({
+        ...(await transcript(`${PROMPT} again`)),
+        binding: { kind: 'exact-initial-prompt' },
+      })
+    ).rejects.toThrow(/exact submitted prompt/);
+    expect(methods).not.toContain('bindTask');
+    await wrapper.bindSession!({
+      ...(await transcript(PROMPT)),
+      binding: { kind: 'exact-initial-prompt' },
+    });
+    expect(methods).toContain('bindTask');
+  }, 10_000);
+
   it("saves a finished task's output files beside its mirrored audit", async () => {
     await prepared(desktop());
     const at = new Date().toISOString();

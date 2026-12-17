@@ -344,6 +344,19 @@ describe('auditCoworkNativeRun', () => {
     expect((await f.audit()).cases[0]?.issues).toContain('PROMPT_MISMATCH');
   });
 
+  it('verifies a case bound exactly whose prompt Claude stored without its surrounding whitespace', async () => {
+    const f = await fixture();
+    const stored = f.saved.request.input;
+    f.saved.request.input = ` ${stored}\n`;
+    expect(await f.audit()).toMatchObject({
+      evidencePassed: true,
+      cases: [{ issues: [] }],
+    });
+    // Inner text is the prompt's own: a changed one is still a mismatch.
+    f.saved.request.input = ` ${stored} again`;
+    expect((await f.audit()).cases[0]?.issues).toContain('PROMPT_MISMATCH');
+  });
+
   it('keeps unknown quality null and pseudonymizes arbitrary case IDs', async () => {
     const f = await fixture();
     f.saved.pass = null;

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as files from 'node:fs/promises';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describeError } from '../../utils/describeError.js';
@@ -1020,6 +1021,86 @@ describe('tasks begun at once on one configuration (ADR 0019)', () => {
       const journal = await named(path);
       expect(Object.keys(journal.tasks ?? {})).toEqual(['b', 'd']);
       expect(journal.settledSessions).toEqual(['cse_c', 'cse_a']);
+    });
+  });
+
+  it('binds an unbound task to the session Claude stored without its prompt surrounding whitespace', async () => {
+    await withJournal(async (path) => {
+      const { io } = permissionFixture();
+      const session = await configureCloudConnectors(
+        io,
+        transactionConfig,
+        path
+      );
+      // A case whose prompt begins with a space: claude.ai keeps it trimmed.
+      await session.beginTask(
+        ' https://example.com/thread \n\nprompt a\n',
+        'a'
+      );
+      await session.beginTask('prompt b', 'b');
+      await session.bindTask('cse_b', 'b');
+      io.findTaskSessions = vi.fn(async () => [
+        { sessionId: 'cse_b', initialMessage: 'prompt b' },
+        {
+          sessionId: 'cse_a',
+          initialMessage: 'https://example.com/thread \n\nprompt a',
+        },
+      ]);
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        run: () => void
+      ) => {
+        run();
+        return 0;
+      }) as unknown as typeof setTimeout);
+      try {
+        await session.confirmTaskComplete('a');
+      } finally {
+        timer.mockRestore();
+      }
+      expect(io.assertTaskComplete).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sessionId: 'cse_a' })
+      );
+      const journal = await named(path);
+      expect(Object.keys(journal.tasks ?? {})).toEqual(['b']);
+      expect(journal.settledSessions).toEqual(['cse_a']);
+    });
+  });
+
+  it("binds an unbound task an earlier build recorded by its prompt's exact text", async () => {
+    await withJournal(async (path) => {
+      const { io } = permissionFixture();
+      const session = await configureCloudConnectors(
+        io,
+        transactionConfig,
+        path
+      );
+      await session.beginTask(' prompt a ', 'a');
+      // Earlier builds hashed the prompt as given, whitespace and all.
+      const journal = JSON.parse(await readFile(path, 'utf8')) as {
+        tasks: Record<string, { promptSha256?: string }>;
+      };
+      journal.tasks.a!.promptSha256 = createHash('sha256')
+        .update(' prompt a ')
+        .digest('hex');
+      await writeFile(path, JSON.stringify(journal));
+      io.findTaskSessions = vi.fn(async () => [
+        { sessionId: 'cse_a', initialMessage: ' prompt a ' },
+      ]);
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        run: () => void
+      ) => {
+        run();
+        return 0;
+      }) as unknown as typeof setTimeout);
+      try {
+        await session.confirmTaskComplete('a');
+      } finally {
+        timer.mockRestore();
+      }
+      expect(io.assertTaskComplete).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sessionId: 'cse_a' })
+      );
+      expect((await named(path)).tasks).toBeUndefined();
     });
   });
 

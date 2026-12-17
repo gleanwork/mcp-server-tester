@@ -38,6 +38,7 @@ import {
   type CoworkCloudControlResponse,
   type CoworkCloudPreparation,
 } from './cloudControlProtocol.js';
+import { isStoredPrompt } from './storedPrompt.js';
 
 /** Submissions the source authorizes per trial: the trial and one retry. */
 const ATTEMPTS_PER_TRIAL = 2;
@@ -547,7 +548,11 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
             events,
             currentTask.startedAt
           );
-          if (!metadata || cloudInitialMessage(events) !== currentTask.prompt)
+          // Claude stores the prompt without its surrounding whitespace.
+          if (
+            !metadata ||
+            !isStoredPrompt(cloudInitialMessage(events), currentTask.prompt)
+          )
             throw new Error(
               'Source cloud evidence does not bind this prompt and start time.'
             );

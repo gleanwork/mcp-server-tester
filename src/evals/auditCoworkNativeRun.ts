@@ -20,6 +20,7 @@ import {
   type ClaudeTranscript,
   awaitingUserAnswer,
 } from './cowork/transcript.js';
+import { isStoredPrompt } from './cowork/storedPrompt.js';
 import { clientRunToExecution, toolCallEvents } from './clientTranscript.js';
 import { matchesPersistedPreview } from './persistedToolOutput.js';
 
@@ -176,7 +177,8 @@ function replayedCorrelation(
   const prompt = object(saved.request).input;
   if (typeof prompt !== 'string') return undefined;
   const stored = transcript.candidate.metadata.initialMessage;
-  if (stored === prompt) return { correlation: 'exact-initial-prompt' };
+  if (isStoredPrompt(stored, prompt))
+    return { correlation: 'exact-initial-prompt' };
   const recorded = object(saved.clientTelemetry);
   if (recorded.correlation !== 'only-new-session') return undefined;
   const text = stored ?? '';
