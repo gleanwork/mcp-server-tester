@@ -295,6 +295,17 @@ connector policies, write declarations, model and prompt sequence from the
 bundle. A worker cannot widen them. The relay must reject unknown properties,
 bound UTF-8 frames to 16 MiB including the newline, and serialize requests.
 
+The relay must forward every method of the protocol, the request schema in
+[`cloudControlProtocol.ts`](../src/evals/cowork/cloudControlProtocol.ts):
+`prepare`, `beginTask`, `bindTask`, `confirmTaskComplete`, `settleTask`,
+`verify`, `restore`, `listSessions`, `events`, `file` (an output file),
+`artifact` (a published Artifact's served files) and `doc` (a created Claude
+Docs doc's markup). A relay that allows only the methods it was built with
+tears down on the first one it doesn't know: an older plugin relay without
+`file`, `artifact` and `doc` fails the case right after MST first saves a
+finished task's outputs, with "Cowork source cloud control disconnected or
+sent invalid evidence". Update the plugin with MST.
+
 Keep the source and relay attached through verified restoration and final
 `close()`. Normal worker socket closure after acknowledged restoration allows
 the next sequential batch; it does not end source control. On relay loss, call

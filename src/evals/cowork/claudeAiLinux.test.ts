@@ -365,8 +365,25 @@ describe('Linux claude.ai wrapper (offline base + private domain socket)', () =>
         payload: { type: 'user', message: { role: 'user', content: PROMPT } },
       },
       event({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'p1',
+              name: 'mcp__claude-artifacts__publish_files',
+              input: {},
+            },
+          ],
+        },
+      }),
+      event({
         type: 'user',
-        message: { role: 'user', content: [] },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'p1', content: 'ok' }],
+        },
         tool_use_result: {
           owned: true,
           url: artifact.url,

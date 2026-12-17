@@ -272,13 +272,32 @@ class Staging {
     return this.#contents.get(name);
   }
 
-  async add(name: string, bytes: Buffer): Promise<void> {
-    const target = join(this.dir, name);
-    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-    await writeFile(target, bytes, { mode: 0o600 });
-    this.names.push(name);
-    this.#contents.set(name, bytes);
-    this.#total += bytes.length;
+  /**
+   * Saves `files` together, or none of them: why they could not be written,
+   * or undefined. Callers check first that no name is already saved.
+   */
+  async add(
+    ...files: { name: string; bytes: Buffer }[]
+  ): Promise<string | undefined> {
+    const written: string[] = [];
+    try {
+      for (const { name, bytes } of files) {
+        const target = join(this.dir, name);
+        await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+        written.push(target);
+        await writeFile(target, bytes, { mode: 0o600 });
+      }
+    } catch (error) {
+      for (const target of written)
+        await rm(target, { force: true }).catch(() => undefined);
+      return `MST could not write it: ${describeError(error).slice(0, 500)}`;
+    }
+    for (const { name, bytes } of files) {
+      this.names.push(name);
+      this.#contents.set(name, bytes);
+      this.#total += bytes.length;
+    }
+    return;
   }
 }
 
@@ -324,9 +343,19 @@ export async function saveCloudOutputs(
         bytes.length > MAX_CLOUD_OUTPUT_BYTES
           ? `MST saves files of at most ${MAX_CLOUD_OUTPUT_BYTES} bytes.`
           : staging.refusal(bytes.length);
+      const failure = refusal
+        ? undefined
+        : await staging.add({ name: cloudOutputName(path)!, bytes });
       if (refusal) records.push({ path, source, ...result });
+      else if (failure)
+        records.push({
+          path,
+          source,
+          status: 'error',
+          bytes: bytes.length,
+          error: failure,
+        });
       else {
-        await staging.add(cloudOutputName(path)!, bytes);
         records.push({
           path,
           source,
@@ -351,7 +380,9 @@ export async function saveCloudOutputs(
       records.push({ path, source, status: 'too_large', bytes: bytes.length });
       continue;
     }
-    const refusal = staging.refusal(bytes.length);
+    const refusal =
+      staging.refusal(bytes.length) ??
+      (await staging.add({ name: cloudOutputName(path)!, bytes }));
     if (refusal) {
       records.push({
         path,
@@ -362,7 +393,6 @@ export async function saveCloudOutputs(
       });
       continue;
     }
-    await staging.add(cloudOutputName(path)!, bytes);
     records.push({ path, source, status: 'saved', bytes: bytes.length });
   }
   const deliverables = [
@@ -440,7 +470,8 @@ async function saveSentFiles(
       if (!staging.contentOf(taken)?.equals(content))
         error = `${taken} is already saved.`;
     } else error = staging.refusal(content.length);
-    if (!error && taken === undefined) await staging.add(name, content!);
+    if (!error && taken === undefined)
+      error = await staging.add({ name, bytes: content! });
     records.push({
       kind: 'sent',
       path: file.path,
@@ -516,12 +547,18 @@ async function saveFrames(
         }));
         error = files.some(({ name }) => collidesWith(name, staging.names))
           ? 'Its served file names collide with saved outputs.'
-          : staging.refusal(
-              files.reduce((sum, { bytes }) => sum + bytes.length, 0),
-              files.length
-            );
+          : files.some(({ name }, index) =>
+                collidesWith(
+                  name,
+                  files.slice(0, index).map((file) => file.name)
+                )
+              )
+            ? 'Its served file names collide with each other.'
+            : (staging.refusal(
+                files.reduce((sum, { bytes }) => sum + bytes.length, 0),
+                files.length
+              ) ?? (await staging.add(...files)));
         if (!error) {
-          for (const { name, bytes } of files) await staging.add(name, bytes);
           Object.assign(record, {
             status: 'saved',
             servedVersion: result.servedVersion,
@@ -557,13 +594,17 @@ async function saveFrames(
       else
         try {
           page = Buffer.from(claudeDocPage(title, result.doc));
-          error = staging.refusal(page.length);
+          error =
+            staging.refusal(page.length) ??
+            (await staging.add({ name, bytes: page }));
         } catch (caught) {
-          if (!(caught instanceof MalformedMarkupError)) throw caught;
-          error = `claude.ai served doc markup that is not well-formed: ${caught.message}`;
+          // Any failure is this doc's: the trial's other outputs still save.
+          error =
+            caught instanceof MalformedMarkupError
+              ? `claude.ai served doc markup that is not well-formed: ${caught.message}`
+              : `MST could not render the doc: ${describeError(caught).slice(0, 500)}`;
         }
       if (!error && page && result.status === 'ok') {
-        await staging.add(name, page);
         Object.assign(record, {
           status: 'saved',
           servedRevision: result.rev,
@@ -590,9 +631,10 @@ async function saveWidgets(
     else {
       for (let copy = 2; collidesWith(name, staging.names); copy++)
         name = `${INLINE_WIDGETS_DIR}/${stem}-${copy}.html`;
-      error = staging.refusal(page.length);
+      error =
+        staging.refusal(page.length) ??
+        (await staging.add({ name, bytes: page }));
     }
-    if (!error) await staging.add(name, page);
     records.push({
       kind: 'widget',
       ...(title ? { title } : {}),

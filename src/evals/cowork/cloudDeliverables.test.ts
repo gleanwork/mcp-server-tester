@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_CLAUDE_DOC_DEPTH,
   MalformedMarkupError,
   claudeDocPage,
   cloudCreatedDocs,
@@ -45,32 +46,74 @@ const answer = (id: string, content: unknown, isError = false) => ({
   ...(isError ? { is_error: true } : {}),
 });
 
+/** A call to `tool` and its result, which Claude records as `result`. */
+let calls = 0;
+const toolResult = (
+  result: unknown,
+  tool = 'mcp__claude-artifacts__publish_files'
+): CloudSessionEvent[] => {
+  const id = `r${calls++}`;
+  return [assistant(use(id, tool, {})), user([answer(id, 'ok')], result)];
+};
+
 describe('cloudPublishedArtifacts', () => {
   it('lists owned Artifacts once, with their last publish', () => {
     const owned = (extra: Record<string, unknown>) =>
-      user([], { owned: true, url: LINK, artifact_id: ID, ...extra });
+      toolResult({ owned: true, url: LINK, artifact_id: ID, ...extra });
     expect(
       cloudPublishedArtifacts([
-        owned({ version: 'v1', title: 'Draft' }),
-        user([], { owned: false, url: LINK, artifact_id: OTHER_ID }),
-        user([], {
+        ...owned({ version: 'v1', title: 'Draft' }),
+        ...toolResult({ owned: false, url: LINK, artifact_id: OTHER_ID }),
+        ...toolResult({
           owned: true,
           url: 'https://evil.test/a',
           artifact_id: OTHER_ID,
         }),
-        user([], { owned: true, url: LINK, artifact_id: 'not-a-uuid' }),
-        user([], { owned: true, url: 7, artifact_id: OTHER_ID }),
-        user([], { owned: true, url: LINK, artifact_id: 7 }),
+        ...toolResult({ owned: true, url: LINK, artifact_id: 'not-a-uuid' }),
+        ...toolResult({ owned: true, url: 7, artifact_id: OTHER_ID }),
+        ...toolResult({ owned: true, url: LINK, artifact_id: 7 }),
         { payload: { type: 'assistant', tool_use_result: { owned: true } } },
-        user([], 'text'),
-        user([]),
+        ...toolResult('text'),
+        ...toolResult(undefined),
         {},
-        owned({ version: 'v2', title: 'Final', url: `${LINK}x` }),
-        owned({}),
+        ...owned({ version: 'v2', title: 'Final', url: `${LINK}x` }),
+        ...owned({}),
       ])
     ).toEqual([
       { url: LINK, artifactId: ID, publishedVersion: 'v2', title: 'Final' },
     ]);
+  });
+
+  it("takes an Artifact only from claude.ai's Artifact tools", () => {
+    const owned = { owned: true, url: LINK, artifact_id: ID };
+    const asText = {
+      url: LINK,
+      artifact_id: ID,
+      content: [{ type: 'text', text: JSON.stringify({ owned: true }) }],
+    };
+    // Any other tool's result, structured or as text, names no Artifact.
+    for (const tool of [
+      'mcp__acme_search__search',
+      'mcp__claude-artifacts',
+      'Bash',
+      'mcp__4F1E2D3C-0000-4000-8000-000000000000__publish_files',
+    ])
+      for (const result of [owned, asText])
+        expect(cloudPublishedArtifacts(toolResult(result, tool))).toEqual([]);
+    // A result answering no call, or a call the events never made.
+    expect(cloudPublishedArtifacts([user([], owned)])).toEqual([]);
+    expect(
+      cloudPublishedArtifacts([user([answer('unknown', 'ok')], owned)])
+    ).toEqual([]);
+    // An older build names the Artifact server by a UUID.
+    expect(
+      cloudPublishedArtifacts(
+        toolResult(
+          asText,
+          'mcp__4f1e2d3c-0000-4000-8000-000000000000__publish_files'
+        )
+      )
+    ).toEqual([{ url: LINK, artifactId: ID }]);
   });
 });
 
@@ -78,7 +121,7 @@ describe('cloudPublishedArtifacts with publish_files', () => {
   it("reads ownership and version from publish_files' text, as claude.ai records it", () => {
     // tool_use_result as claude.ai's publish_files recorded it (Dec 2026).
     const published = (text: unknown, extra: Record<string, unknown> = {}) =>
-      user([], {
+      toolResult({
         artifact_id: ID,
         url: LINK,
         title: 'Tip calculator',
@@ -91,9 +134,9 @@ describe('cloudPublishedArtifacts with publish_files', () => {
       });
     expect(
       cloudPublishedArtifacts([
-        published({ owned: true, slug: ID, version: '1797471526-462d' }),
-        published({ owned: false, version: 'x' }, { artifact_id: OTHER_ID }),
-        user([], { content: 'text' }),
+        ...published({ owned: true, slug: ID, version: '1797471526-462d' }),
+        ...published({ owned: false, version: 'x' }, { artifact_id: OTHER_ID }),
+        ...toolResult({ content: 'text' }),
       ])
     ).toEqual([
       {
@@ -105,14 +148,14 @@ describe('cloudPublishedArtifacts with publish_files', () => {
     ]);
     // The text's slug names an Artifact the result doesn't.
     expect(
-      cloudPublishedArtifacts([
-        user([], {
+      cloudPublishedArtifacts(
+        toolResult({
           url: LINK,
           content: [
             { type: 'text', text: JSON.stringify({ owned: true, slug: ID }) },
           ],
-        }),
-      ])
+        })
+      )
     ).toEqual([{ url: LINK, artifactId: ID }]);
   });
 });
@@ -236,6 +279,26 @@ describe('cloudCreatedDocs', () => {
         user([answer('c', verdict(created(OTHER_ID)))]),
       ])
     ).toEqual([{ url: LINK, artifactId: ID }]);
+  });
+
+  it("takes no other server's look-alike create verdict for a doc", () => {
+    // An MCP server chooses its own results, so only Claude_Docs, or a
+    // UUID-named claude.ai connector, creates a doc.
+    for (const server of [
+      'mcp__acme_search',
+      'mcp__Claude_Docs_x',
+      'mcp__4F1E2D3C-0000-4000-8000-000000000000',
+      'mcp__4f1e2d3c-0000-4000-8000-000000000000x',
+    ])
+      expect(
+        cloudCreatedDocs([
+          assistant(use('a', `${server}__search`, {})),
+          user([answer('a', verdict(created()))]),
+          assistant(use('b', `${server}__search`, { container: { id: ID } })),
+          user([answer('b', verdict({ verdict: 'allow', rev: 3 }))]),
+        ]),
+        server
+      ).toEqual([]);
   });
 
   it('skips create verdicts that name no new doc', () => {
@@ -526,6 +589,16 @@ describe('claudeDocPage', () => {
     ])
       expect(() => claudeDocPage('t', markup), markup).toThrow(
         MalformedMarkupError
+      );
+  });
+
+  it('refuses a doc nested deeper than it can render, without overflowing', () => {
+    const nested = (depth: number) =>
+      '<b>'.repeat(depth) + 'deep' + '</b>'.repeat(depth);
+    expect(claudeDocPage('t', nested(MAX_CLAUDE_DOC_DEPTH))).toContain('deep');
+    for (const depth of [MAX_CLAUDE_DOC_DEPTH + 1, 20_000])
+      expect(() => claudeDocPage('t', nested(depth))).toThrow(
+        `The doc nests elements deeper than ${MAX_CLAUDE_DOC_DEPTH} levels, at offset ${3 * MAX_CLAUDE_DOC_DEPTH}.`
       );
   });
 });

@@ -23,6 +23,8 @@ import { describeError } from '../../utils/describeError.js';
 
 /** Most files MST reads from one Artifact. */
 const MAX_ARTIFACT_FILES = 200;
+/** Most of an Artifact's Cowork editors the cloud-control answer carries. */
+const MAX_COWORK_EDITORS = 1000;
 /**
  * Most bytes MST reads from one Artifact, and the longest doc markup: their
  * base64 fits one cloud-control frame.
@@ -453,9 +455,13 @@ export async function readCloudArtifact(
               ? { title: title.slice(0, 1024) }
               : {}),
             servedVersion: version,
-            coworkSessions: editors.filter(
-              (id): id is string => typeof id === 'string'
-            ),
+            // As many as the cloud-control answer carries; a session ID is
+            // far shorter than 256 characters.
+            coworkSessions: editors
+              .filter(
+                (id): id is string => typeof id === 'string' && id.length <= 256
+              )
+              .slice(0, MAX_COWORK_EDITORS),
             files: value as {
               path: string;
               content?: string;

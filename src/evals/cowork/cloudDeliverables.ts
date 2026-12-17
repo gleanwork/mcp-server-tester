@@ -27,10 +27,17 @@ export const INLINE_WIDGETS_DIR = 'claude-widgets';
 
 /**
  * Claude Desktop names the Claude Docs MCP server Claude_Docs. Older builds
- * name every connector by a UUID, so there a server is taken to be Claude
- * Docs once one of its calls creates a doc.
+ * name every claude.ai connector by a UUID, so there a UUID-named server is
+ * taken to be Claude Docs once one of its calls creates a doc. Any other
+ * server's look-alike verdict names no doc: an MCP server the task calls
+ * chooses its own results.
  */
 const CLAUDE_DOCS_SERVER = 'Claude_Docs';
+/** claude.ai's Artifact tools' MCP server (`publish_files`, Dec 2026). */
+const ARTIFACTS_SERVER = 'claude-artifacts';
+/** How older builds name a claude.ai connector's MCP server: a UUID. */
+const CONNECTOR_SERVER_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHOW_WIDGET_TOOL = 'mcp__visualize__show_widget';
 /**
  * claude.ai's chart tool (`mcp__widgets__chart_display_v0`, Dec 2026): a
@@ -174,15 +181,60 @@ function artifactResult(result: Record_ | undefined): Record_ | undefined {
 }
 
 /**
+ * Notes each tool call's name by its ID when `payload` is the assistant's;
+ * true when it is.
+ */
+function noteToolNames(
+  payload: Record_ | undefined,
+  names: Map<string, unknown>
+): boolean {
+  if (payload?.type !== 'assistant') return false;
+  for (const item of messageItems(payload))
+    if (item.type === 'tool_use' && typeof item.id === 'string')
+      names.set(item.id, item.name);
+  return true;
+}
+
+/** Whether a user event's tool results answer a call `isTool` accepts. */
+function answersTool(
+  payload: Record_ | undefined,
+  names: ReadonlyMap<string, unknown>,
+  isTool: (name: unknown) => boolean
+): boolean {
+  return messageItems(payload).some(
+    (item) =>
+      item.type === 'tool_result' &&
+      typeof item.tool_use_id === 'string' &&
+      isTool(names.get(item.tool_use_id))
+  );
+}
+
+/** One of claude.ai's Artifact tools, which alone name an owned Artifact. */
+function isArtifactTool(name: unknown): boolean {
+  const server = mcpServer(name);
+  return (
+    server === ARTIFACTS_SERVER ||
+    (server !== undefined && CONNECTOR_SERVER_ID.test(server))
+  );
+}
+
+/**
  * Artifacts the task owns, from the Artifact tool's structured results, in
  * first-seen order. Reads and quickstarts carry no owned `artifact_id`; the
- * last publish names the final version.
+ * last publish names the final version. Another tool's result names no
+ * Artifact, whatever it holds.
  */
 export function cloudPublishedArtifacts(
   events: readonly CloudSessionEvent[]
 ): CloudArtifactRef[] {
+  const toolNames = new Map<string, unknown>();
   const found = new Map<string, CloudArtifactRef>();
   for (const { payload } of events) {
+    if (
+      noteToolNames(payload, toolNames) ||
+      !answersTool(payload, toolNames, isArtifactTool)
+    )
+      continue;
     const result = artifactResult(toolUseResult(payload));
     if (!result) continue;
     const { url, artifact_id: artifactId, version, title } = result;
@@ -294,7 +346,8 @@ function claudeDocsResults(
     }
   const servers = new Set([CLAUDE_DOCS_SERVER]);
   for (const { server, result } of results)
-    if (createdDoc(result)) servers.add(server);
+    if (CONNECTOR_SERVER_ID.test(server) && createdDoc(result))
+      servers.add(server);
   return results.filter(({ server }) => servers.has(server));
 }
 
@@ -442,22 +495,11 @@ export function cloudSentFiles(
   const toolNames = new Map<string, unknown>();
   const sent = new Map<string, CloudSentFile>();
   for (const [index, { payload }] of events.entries()) {
-    const items = messageItems(payload);
-    if (payload?.type === 'assistant') {
-      for (const item of items)
-        if (item.type === 'tool_use' && typeof item.id === 'string')
-          toolNames.set(item.id, item.name);
-      continue;
-    }
+    if (noteToolNames(payload, toolNames)) continue;
     const attachments = toolUseResult(payload)?.attachments;
     if (
       !Array.isArray(attachments) ||
-      !items.some(
-        (item) =>
-          item.type === 'tool_result' &&
-          typeof item.tool_use_id === 'string' &&
-          toolNames.get(item.tool_use_id) === SEND_USER_FILE_TOOL
-      )
+      !answersTool(payload, toolNames, (name) => name === SEND_USER_FILE_TOOL)
     )
       continue;
     let texts: Map<string, string | null> | undefined;
@@ -609,6 +651,13 @@ const XML_ENTITIES: Readonly<Record<string, string>> = {
 /** Thrown for markup that is not well-formed XML. */
 export class MalformedMarkupError extends Error {}
 
+/**
+ * Deepest element nesting a doc may have. The parser and renderer recurse
+ * once per level, so a deeper doc would overflow the stack; a real doc nests
+ * a few levels.
+ */
+export const MAX_CLAUDE_DOC_DEPTH = 256;
+
 function decodeEntities(text: string): string {
   return text.replace(/&([^;&]*);|&/g, (whole, name?: string) => {
     if (name === undefined) throw new MalformedMarkupError('bare &');
@@ -669,7 +718,11 @@ function parseXml(markup: string): XmlElement {
     }
     return false;
   };
-  const element = (): XmlElement => {
+  const element = (depth: number): XmlElement => {
+    if (depth > MAX_CLAUDE_DOC_DEPTH)
+      throw new Error(
+        `The doc nests elements deeper than ${MAX_CLAUDE_DOC_DEPTH} levels, at offset ${at}.`
+      );
     at++; // <
     const tag = name();
     const attributes = new Map<string, string>();
@@ -713,7 +766,7 @@ function parseXml(markup: string): XmlElement {
         at += 9;
         children.push(skipUntil(']]>'));
       } else if (skipMisc()) continue;
-      else if (markup[at] === '<') children.push(element());
+      else if (markup[at] === '<') children.push(element(depth + 1));
       else {
         const next = markup.indexOf('<', at);
         const end = next < 0 ? markup.length : next;
@@ -732,7 +785,7 @@ function parseXml(markup: string): XmlElement {
     if (skipMisc()) continue;
     if (markup.startsWith('<!', at)) fail('a DTD or other declaration');
     if (markup[at] !== '<' || root) fail('content outside the root element');
-    root = element();
+    root = element(1);
   }
   return root ?? fail('no root element');
 }
@@ -760,7 +813,8 @@ function claudeDocHtml(node: XmlElement | string): string {
 
 /**
  * A Claude Docs doc's markup as a standalone HTML page. Throws
- * `MalformedMarkupError` when the markup is not well-formed.
+ * `MalformedMarkupError` when the markup is not well-formed, and an `Error`
+ * when it nests deeper than `MAX_CLAUDE_DOC_DEPTH`.
  */
 export function claudeDocPage(title: string, markup: string): string {
   const body = claudeDocHtml(parseXml(markup));

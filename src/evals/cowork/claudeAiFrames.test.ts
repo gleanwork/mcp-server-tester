@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readCloudArtifact, readCloudDoc } from './claudeAiFrames.js';
+import { CoworkCloudArtifactReadSchema } from './cloudControlProtocol.js';
 
 const PORT = 9333;
 const ID = '0b4c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d';
@@ -303,6 +304,23 @@ describe('claude.ai frame reads', () => {
         { path: 'gone.css', reason: 'HTTP 404' },
       ],
     });
+  });
+
+  it('lists at most as many Cowork editors as the cloud-control answer carries', async () => {
+    const many = Array.from({ length: 1001 }, (_, i) => `cse_${i}`);
+    FakeBrowser.script = artifactPage({
+      metadata: {
+        ver: 'v7',
+        files: [{ path: 'index.html' }],
+        last_edit: { cowork: ['x'.repeat(257)], chat: many },
+      },
+    });
+    const read = await readCloudArtifact(PORT, REF);
+    expect(read).toMatchObject({
+      status: 'ok',
+      coworkSessions: many.slice(0, 1000),
+    });
+    expect(CoworkCloudArtifactReadSchema.safeParse(read).success).toBe(true);
   });
 
   it.each([

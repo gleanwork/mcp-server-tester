@@ -407,9 +407,14 @@ describe('saveCloudOutputs: refused files and deliverables', () => {
     ]);
   });
 
-  /** An Artifact tool result that publishes Artifact `n`. */
+  /** An Artifact tool call and its result, which publish `result`. */
+  const publish = (id: string, result: Record<string, unknown>) => [
+    call(id, 'mcp__claude-artifacts__publish_files', {}),
+    reply(id, 'ok', result),
+  ];
+  /** An Artifact tool call and its result, which publish Artifact `n`. */
   const published = (n: number, extra: Record<string, unknown> = {}) =>
-    reply(`p${n}`, 'ok', {
+    publish(`p${n}`, {
       owned: true,
       url: link(n),
       artifact_id: uuid(n),
@@ -437,13 +442,13 @@ describe('saveCloudOutputs: refused files and deliverables', () => {
 
   it('saves published Artifacts and created docs the readers return', async () => {
     const events: CloudSessionEvent[] = [
-      published(1, { version: 'v1', title: 'Dash' }),
-      published(1, { version: 'v2' }),
-      ...[2, 3, 4, 5, 6, 7].map((n) => published(n)),
+      ...published(1, { version: 'v1', title: 'Dash' }),
+      ...published(1, { version: 'v2' }),
+      ...[2, 3, 4, 5, 6, 7].flatMap((n) => published(n)),
       // Same link as Artifact 1: its files would land on 1's.
-      reply('p8', 'ok', { owned: true, url: link(1), artifact_id: uuid(8) }),
+      ...publish('p8', { owned: true, url: link(1), artifact_id: uuid(8) }),
       // A doc is an owned Artifact too; it is saved once, as a page.
-      published(10),
+      ...published(10),
       ...createdDoc(10, 'Q3 plan', 2),
       ...createdDoc(11, 'Old', 5),
       ...createdDoc(12, 'Broken', 1),
@@ -665,7 +670,7 @@ describe('saveCloudOutputs: refused files and deliverables', () => {
   it('reads no Artifact or doc without readers', async () => {
     await saveCloudOutputs(
       dir,
-      [published(1), ...createdDoc(2, 'Plan', 1), result],
+      [...published(1), ...createdDoc(2, 'Plan', 1), result],
       async () => ({ status: 'missing' }),
       { sessionId: 'cse_task' }
     );
@@ -673,22 +678,117 @@ describe('saveCloudOutputs: refused files and deliverables', () => {
     expect(await readdir(dir)).toEqual(['outputs.json']);
   });
 
-  it('rethrows a doc render failure that is not malformed markup', async () => {
+  it('records what it could not write or render, and saves the rest', async () => {
+    // A file name longer than any filesystem allows fails to write.
+    const long = 'n'.repeat(300);
+    const events: CloudSessionEvent[] = [
+      call('o', 'Write', { file_path: `${OUT}${long}.txt`, content: '' }),
+      ...wrote('r', `${OUT}r${long}.md`, 'rebuilt'),
+      call('k', 'Write', { file_path: `${OUT}ok.txt`, content: '' }),
+      ...wrote('w', `/work/${long}.md`, 'hi'),
+      call('s', 'SendUserFile', { files: [] }),
+      reply('s', 'sent', {
+        attachments: [{ path: `/work/${long}.md`, size: 2 }],
+      }),
+      ...published(1),
+      ...published(2),
+      ...published(3),
+      ...createdDoc(4, 'Deep', 1),
+      ...createdDoc(5, 'Odd', 1),
+      ...createdDoc(6, 'Plan', 1),
+      call('v', 'mcp__visualize__show_widget', {
+        title: 'W',
+        widget_code: 'w',
+      }),
+      reply('v', 'shown'),
+      result,
+    ];
+    const nested = '<b>'.repeat(20_000) + '</b>'.repeat(20_000);
+    const docs: Record<string, string> = {
+      [uuid(4)]: nested,
+      [uuid(5)]: { toString: 7 } as unknown as string,
+      [uuid(6)]: '<p>plan</p>',
+    };
+    const served: Record<string, { path: string; content: string }[]> = {
+      [uuid(1)]: [file('a.html', 'x'), file(`${long}.html`, 'y')],
+      [uuid(2)]: [file('a.html', 'x'), file('A.html', 'y')],
+      [uuid(3)]: [file('index.html', 'ok')],
+    };
+    const records = await saveCloudOutputs(
+      dir,
+      events,
+      async (path) =>
+        path.includes(`${OUT}r`)
+          ? { status: 'too_large' }
+          : { status: 'saved', content: base64('served') },
+      {
+        sessionId: 'cse_task',
+        artifact: async ({ artifactId }) => ({
+          status: 'ok',
+          servedVersion: 'v1',
+          coworkSessions: ['cse_task'],
+          files: served[artifactId]!,
+        }),
+        doc: async ({ artifactId }) => ({
+          status: 'ok',
+          rev: 1,
+          doc: docs[artifactId]!,
+        }),
+      }
+    );
+    const unwritable = expect.stringMatching(
+      /^MST could not write it: .*ENAMETOOLONG/
+    );
+    expect(records).toEqual([
+      {
+        path: `${OUT}${long}.txt`,
+        source: 'written',
+        status: 'error',
+        bytes: 6,
+        error: unwritable,
+      },
+      {
+        path: `${OUT}r${long}.md`,
+        source: 'written',
+        status: 'error',
+        bytes: 7,
+        error: unwritable,
+      },
+      { path: `${OUT}ok.txt`, source: 'written', status: 'saved', bytes: 6 },
+    ]);
+    expect((await manifest()).deliverables).toMatchObject([
+      { kind: 'sent', status: 'error', error: unwritable },
+      { kind: 'artifact', status: 'error', error: unwritable },
+      {
+        kind: 'artifact',
+        status: 'error',
+        error: 'Its served file names collide with each other.',
+      },
+      { kind: 'artifact', status: 'saved' },
+      {
+        kind: 'doc',
+        status: 'error',
+        error:
+          'MST could not render the doc: The doc nests elements deeper than 256 levels, at offset 768.',
+      },
+      {
+        kind: 'doc',
+        status: 'error',
+        error: expect.stringMatching(/^MST could not render the doc: /),
+      },
+      { kind: 'doc', status: 'saved' },
+      { kind: 'widget', status: 'saved' },
+    ]);
+    // A failed Artifact leaves none of its files.
     await expect(
-      saveCloudOutputs(
-        dir,
-        [...createdDoc(1, 'Plan', 1), result],
-        async () => ({ status: 'missing' }),
-        {
-          sessionId: 'cse_task',
-          doc: async () => ({
-            status: 'ok',
-            rev: 1,
-            doc: { toString: 7 } as unknown as string,
-          }),
-        }
-      )
-    ).rejects.toThrow(TypeError);
+      saved('claude-artifacts/Link1xxxxxxxx/a.html')
+    ).rejects.toThrow('ENOENT');
+    expect(await saved('ok.txt')).toBe('served');
+    expect(await saved('claude-artifacts/Link3xxxxxxxx/index.html')).toBe('ok');
+    expect(await saved('claude-docs/Link6xxxxxxxx/Plan.html')).toContain(
+      '<p>plan</p>'
+    );
+    expect(await saved('claude-widgets/W.html')).toContain('w');
   });
 
   const widget = (id: string, title: string, code: string) => [
