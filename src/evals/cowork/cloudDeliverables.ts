@@ -32,6 +32,11 @@ export const INLINE_WIDGETS_DIR = 'claude-widgets';
  */
 const CLAUDE_DOCS_SERVER = 'Claude_Docs';
 const SHOW_WIDGET_TOOL = 'mcp__visualize__show_widget';
+/**
+ * claude.ai's chart tool (`mcp__widgets__chart_display_v0`, Dec 2026): a
+ * chart spec, not HTML, that claude.ai draws itself.
+ */
+const CHART_WIDGET_TOOL = /^mcp__widgets__chart_display_v\d+$/;
 const SEND_USER_FILE_TOOL = 'SendUserFile';
 const UNSAFE_FILE_NAME = /[^A-Za-z0-9._-]+/g;
 const HTML_DOCUMENT = /^\s*(?:<!doctype\s+html|<html[\s>])/i;
@@ -138,6 +143,37 @@ function toolUseResult(payload: Record_ | undefined): Record_ | undefined {
 }
 
 /**
+ * The Artifact fields of a structured result. claude.ai's `publish_files`
+ * (Dec 2026) puts only `url`, `artifact_id` and `title` there, and `owned`
+ * and `version` in the JSON of its first text content.
+ */
+function artifactResult(result: Record_ | undefined): Record_ | undefined {
+  if (result?.owned === true) return result;
+  if (!result || !Array.isArray(result.content)) return undefined;
+  for (const item of result.content) {
+    if (
+      !isRecord(item) ||
+      item.type !== 'text' ||
+      typeof item.text !== 'string'
+    )
+      continue;
+    let text: unknown;
+    try {
+      text = JSON.parse(item.text);
+    } catch {
+      continue;
+    }
+    if (!isRecord(text) || text.owned !== true) continue;
+    // The result's own fields win; the text names the version.
+    const merged: Record_ = { ...text, artifact_id: text.slug, ...result };
+    merged.owned = true;
+    merged.version = result.version ?? text.version;
+    return merged;
+  }
+  return undefined;
+}
+
+/**
  * Artifacts the task owns, from the Artifact tool's structured results, in
  * first-seen order. Reads and quickstarts carry no owned `artifact_id`; the
  * last publish names the final version.
@@ -147,8 +183,8 @@ export function cloudPublishedArtifacts(
 ): CloudArtifactRef[] {
   const found = new Map<string, CloudArtifactRef>();
   for (const { payload } of events) {
-    const result = toolUseResult(payload);
-    if (result?.owned !== true) continue;
+    const result = artifactResult(toolUseResult(payload));
+    if (!result) continue;
     const { url, artifact_id: artifactId, version, title } = result;
     if (
       typeof url !== 'string' ||
@@ -326,12 +362,21 @@ export function cloudShownWidgets(
       for (const item of messageItems(payload)) {
         if (
           item.type !== 'tool_use' ||
-          item.name !== SHOW_WIDGET_TOOL ||
           typeof item.id !== 'string' ||
           !shown.has(item.id) ||
           !isRecord(item.input)
         )
           continue;
+        if (
+          typeof item.name === 'string' &&
+          CHART_WIDGET_TOOL.test(item.name)
+        ) {
+          const title =
+            typeof item.input.title === 'string' ? item.input.title.trim() : '';
+          widgets.push({ title, code: chartWidgetCode(title, item.input) });
+          continue;
+        }
+        if (item.name !== SHOW_WIDGET_TOOL) continue;
         const { widget_code: code, title } = item.input;
         if (typeof code === 'string' && code.trim())
           widgets.push({
@@ -489,6 +534,47 @@ function escapeHtml(text: string, quotes = false): string {
   return quotes
     ? escaped.replaceAll('"', '&quot;').replaceAll("'", '&#x27;')
     : escaped;
+}
+
+/**
+ * A chart claude.ai drew from a spec, as HTML: its title, its data as a
+ * table (a row per x-axis label, a column per series) when the spec has that
+ * shape, and the spec itself, which a reader can redraw it from.
+ */
+function chartWidgetCode(title: string, spec: Record_): string {
+  const cell = (value: unknown) =>
+    escapeHtml(
+      typeof value === 'string' || typeof value === 'number'
+        ? String(value)
+        : ''
+    );
+  const axis = (key: string): Record_ => {
+    const value = spec[key];
+    return isRecord(value) ? value : {};
+  };
+  const labels = axis('x_axis').data;
+  const series = Array.isArray(spec.series)
+    ? spec.series.filter(
+        (item): item is Record_ => isRecord(item) && Array.isArray(item.values)
+      )
+    : [];
+  let html = title ? `<h1>${escapeHtml(title)}</h1>\n` : '';
+  if (Array.isArray(labels) && series.length) {
+    html +=
+      `<table>\n<tr><th>${cell(axis('x_axis').title)}</th>` +
+      series.map((item) => `<th>${cell(item.name)}</th>`).join('') +
+      '</tr>\n';
+    labels.forEach((label, index) => {
+      html +=
+        `<tr><th>${cell(label)}</th>` +
+        series
+          .map((item) => `<td>${cell((item.values as unknown[])[index])}</td>`)
+          .join('') +
+        '</tr>\n';
+    });
+    html += '</table>\n';
+  }
+  return html + `<pre>${escapeHtml(JSON.stringify(spec, null, 2))}</pre>\n`;
 }
 
 /**

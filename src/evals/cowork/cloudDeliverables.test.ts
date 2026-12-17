@@ -74,6 +74,49 @@ describe('cloudPublishedArtifacts', () => {
   });
 });
 
+describe('cloudPublishedArtifacts with publish_files', () => {
+  it("reads ownership and version from publish_files' text, as claude.ai records it", () => {
+    // tool_use_result as claude.ai's publish_files recorded it (Dec 2026).
+    const published = (text: unknown, extra: Record<string, unknown> = {}) =>
+      user([], {
+        artifact_id: ID,
+        url: LINK,
+        title: 'Tip calculator',
+        content: [
+          { type: 'image', text: '{}' },
+          { type: 'text', text: 'not json' },
+          { type: 'text', text: JSON.stringify(text) },
+        ],
+        ...extra,
+      });
+    expect(
+      cloudPublishedArtifacts([
+        published({ owned: true, slug: ID, version: '1797471526-462d' }),
+        published({ owned: false, version: 'x' }, { artifact_id: OTHER_ID }),
+        user([], { content: 'text' }),
+      ])
+    ).toEqual([
+      {
+        url: LINK,
+        artifactId: ID,
+        publishedVersion: '1797471526-462d',
+        title: 'Tip calculator',
+      },
+    ]);
+    // The text's slug names an Artifact the result doesn't.
+    expect(
+      cloudPublishedArtifacts([
+        user([], {
+          url: LINK,
+          content: [
+            { type: 'text', text: JSON.stringify({ owned: true, slug: ID }) },
+          ],
+        }),
+      ])
+    ).toEqual([{ url: LINK, artifactId: ID }]);
+  });
+});
+
 describe('cloudCreatedDocs', () => {
   const verdict = (value: Record<string, unknown>, prose = '\nNext: edit.') =>
     `  ${JSON.stringify(value)}${prose}`;
@@ -252,6 +295,36 @@ describe('cloudShownWidgets', () => {
       { title: '', code: '<svg></svg>' },
       { title: 'Sales', code: '<b>again</b>' },
     ]);
+  });
+});
+
+describe('cloudShownWidgets with chart_display', () => {
+  it('draws a chart spec as a table beside the spec', () => {
+    const spec = {
+      series: [{ name: 'Population (millions)', values: [37, 34, 30] }, 'x'],
+      style: 'bar',
+      title: ' Cities <3 ',
+      x_axis: { data: ['Tokyo', 'Delhi', 'Shanghai'] },
+      y_axis: { title: 'Millions of people' },
+    };
+    const [chart, bare] = cloudShownWidgets([
+      assistant(
+        use('c1', 'mcp__widgets__chart_display_v0', spec),
+        use('c2', 'mcp__widgets__chart_display_v1', { title: 3 })
+      ),
+      user([answer('c1', 'ok'), answer('c2', 'ok')]),
+    ]);
+    expect(chart!.title).toBe('Cities <3');
+    expect(chart!.code).toContain('<h1>Cities &lt;3</h1>');
+    expect(chart!.code).toContain(
+      '<tr><th></th><th>Population (millions)</th></tr>\n<tr><th>Tokyo</th><td>37</td></tr>'
+    );
+    expect(chart!.code).toContain('<tr><th>Shanghai</th><td>30</td></tr>');
+    expect(chart!.code).toContain('"style": "bar"');
+    expect(bare).toEqual({
+      title: '',
+      code: `<pre>${JSON.stringify({ title: 3 }, null, 2)}</pre>\n`,
+    });
   });
 });
 
