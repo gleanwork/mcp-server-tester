@@ -36,6 +36,11 @@ interface Release {
   reply?: Spec[];
   /** The first-run gateway notice's text. */
   notice: string;
+  /**
+   * The heading over the open question card. Default: "Claude asked you a
+   * question".
+   */
+  heading?: string;
   /** An open question card's nodes between its heading and the composer. */
   card: Spec[];
   /** The card's first option. */
@@ -95,6 +100,33 @@ const RELEASES: Record<string, Release> = {
     firstOption: 'Continue with a quick summary A short overview.',
     stop: 'Stop response',
   },
+  'Desktop 19 (a card of several questions)': {
+    newTask: [
+      { name: 'New session', role: 'heading' },
+      { name: COMPOSER, role: 'entry' },
+      { name: 'Send message', role: 'button' },
+    ],
+    submit: 'Send message',
+    notice:
+      'Your organization has set up Claude to run through a custom gateway. No Claude.ai account needed.',
+    heading: 'Claude asked you 2 questions',
+    card: [
+      {
+        name: 'Which team or scope is this hiring plan for? Choose one of 3 options. Question 1 of 2',
+        role: 'panel',
+      },
+      {
+        name: 'Support (Recommended) The only approved-headcount source I found',
+        role: 'toggle button',
+      },
+      { name: 'Engineering', role: 'toggle button' },
+      { name: 'Something else', role: 'entry' },
+      { name: 'Skip', role: 'button' },
+    ],
+    firstOption:
+      'Support (Recommended) The only approved-headcount source I found',
+    stop: 'Stop response',
+  },
 };
 
 describe.each(Object.entries(RELEASES))('Claude %s', (_, release) => {
@@ -128,7 +160,10 @@ describe.each(Object.entries(RELEASES))('Claude %s', (_, release) => {
   it("presses a question card's first option", () => {
     const card = questionCard(
       nodes(
-        { name: 'Claude asked you a question', role: 'heading' },
+        {
+          name: release.heading ?? 'Claude asked you a question',
+          role: 'heading',
+        },
         ...release.card,
         { name: COMPOSER, role: 'entry' },
         { name: release.stop, role: 'button' }

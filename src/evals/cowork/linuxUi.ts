@@ -148,7 +148,7 @@ export interface LinuxDriverReceipt {
   error?: string;
   scan?: 'incomplete';
   denied?: 'folder_request' | 'approval';
-  answered?: 'option' | 'advance';
+  answered?: 'option' | 'advance' | 'skip';
 }
 
 export interface LinuxDriverPayload {

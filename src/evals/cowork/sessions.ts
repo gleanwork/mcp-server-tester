@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { POLL_INTERVAL_MS, delay, findFile } from './sessionFiles.js';
+import { isStoredPrompt } from './storedPrompt.js';
 import { NativeTranscriptError } from '../nativeTranscriptError.js';
 import {
   type ClaudeSessionBinding,
@@ -57,7 +58,8 @@ interface ClaudeSessionMatchOptions {
   startedAtMs: number;
   /**
    * Fresh-session correlation: the session the submission created. One whose
-   * initial user text is exactly this binds; without one, the only new
+   * initial user text is exactly this (as Claude stores it, without the
+   * surrounding whitespace: `isStoredPrompt`) binds; without one, the only new
    * session does (see `findMatchingClaudeSessions`). Never raw-text substring
    * matching.
    */
@@ -242,7 +244,7 @@ export async function findMatchingClaudeSessions(
 
 /**
  * The fresh sessions a case binds: those whose initial message is exactly the
- * prompt; without one, the only fresh session, whatever Claude stored as its
+ * prompt, as Claude stores it (`isStoredPrompt`); without one, the only fresh session, whatever Claude stored as its
  * prompt (it can drop a prompt's surrounding quotes, say). Several fresh
  * sessions without exactly one exact match are all returned: ambiguous.
  * `exactOnly` returns the exact matches alone, none until one appears.
@@ -252,7 +254,11 @@ async function bindFreshSessions(
   prompt: string,
   exactOnly: boolean
 ): Promise<ClaudeTranscript[]> {
-  const exact = fresh.filter((s) => s.metadata.initialMessage === prompt);
+  // Claude stores a prompt trimmed; the untrimmed text, where kept, wins.
+  const verbatim = fresh.filter((s) => s.metadata.initialMessage === prompt);
+  const exact = verbatim.length
+    ? verbatim
+    : fresh.filter((s) => isStoredPrompt(s.metadata.initialMessage, prompt));
   const bound = exact.length > 0 || exactOnly ? exact : fresh;
   return Promise.all(
     bound.map(async (session) => ({
@@ -266,7 +272,7 @@ function sessionBinding(
   stored: string | undefined,
   prompt: string
 ): ClaudeSessionBinding {
-  if (stored === prompt) return { kind: 'exact-initial-prompt' };
+  if (isStoredPrompt(stored, prompt)) return { kind: 'exact-initial-prompt' };
   const text = stored ?? '';
   let i = 0;
   while (i < text.length && i < prompt.length && text[i] === prompt[i]) i++;

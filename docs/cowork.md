@@ -287,10 +287,24 @@ uses `MST_COWORK_CLOUD_CONTROL_SOCKET`. This relay exposes no Chrome cookies,
 DevTools access or general HTTP access; the separate credential plugin owns
 explicitly authorized account-session staging. `dispatch` permits only preparation,
 exact authorized prompt/task binding, completion proof, verification,
-restoration and bounded session/event reads. The source owns the server labels,
+restoration, bounded session, event and output file reads, and reads of the
+Artifacts and Claude Docs docs an observed session's own events published or
+created (the source opens each in a background tab of its signed-in Chrome and
+closes it after). The source owns the server labels,
 connector policies, write declarations, model and prompt sequence from the
 bundle. A worker cannot widen them. The relay must reject unknown properties,
 bound UTF-8 frames to 16 MiB including the newline, and serialize requests.
+
+The relay must forward every method of the protocol, the request schema in
+[`cloudControlProtocol.ts`](../src/evals/cowork/cloudControlProtocol.ts):
+`prepare`, `beginTask`, `bindTask`, `confirmTaskComplete`, `settleTask`,
+`verify`, `restore`, `listSessions`, `events`, `file` (an output file),
+`artifact` (a published Artifact's served files) and `doc` (a created Claude
+Docs doc's markup). A relay that allows only the methods it was built with
+tears down on the first one it doesn't know: an older plugin relay without
+`file`, `artifact` and `doc` fails the case right after MST first saves a
+finished task's outputs, with "Cowork source cloud control disconnected or
+sent invalid evidence". Update the plugin with MST.
 
 Keep the source and relay attached through verified restoration and final
 `close()`. Normal worker socket closure after acknowledged restoration allows
@@ -417,7 +431,8 @@ started with. MST checks the bound servers' tools instead, less those the bindin
 denies, once Claude acknowledges the binding without errors. It saves the check as `connector-policy.json` beside the
 audit log, including the prepared tool list when validation fails. The files
 the task wrote in its cloud VM are saved as the trial's `outputs/`, with
-`outputs.json` beside them (see
+`outputs.json` beside them, and so are the Artifacts it published, the Claude
+Docs docs it created and the widgets it drew in the chat (see
 [Client artifacts](evaluation-framework.md#client-artifacts)). If the server
 changes its catalog during a task, MST fails the check instead of silently
 accepting new tools. Start a new run to prepare against the changed catalog.
@@ -483,7 +498,8 @@ A task MST began but never bound (its submit failed, or the worker lost its
 session ID) is resolved from claude.ai, by the run, `restore` and recovery
 alike, once a minute has passed since it began. If no session started since,
 nothing was sent, and MST releases it. If exactly one did and its first prompt
-matches the SHA-256 of the task's prompt that the journal records, it is the
+matches the SHA-256 of the task's prompt that the journal records (the
+prompt as Claude stores it, without its leading and trailing whitespace), it is the
 task, and MST proves it finished as for any bound task. Anything else keeps the
 journal.
 
@@ -888,9 +904,13 @@ A task can ask a clarifying question (`AskUserQuestion`). By default
 (`coworkSetup.clarifyingQuestions: "first-option"`), HITL answers it the way ACE
 does: with its first option, whatever that option says. Linux Cowork, first-party
 and managed third-party alike, finds the open card under Claude's `Claude asked
-you a question` heading and presses the first option control there (not the
+you a question` heading (`Claude asked you 2 questions` over a card of several,
+one page each) and presses the first option control there (not the
 card's `Skip`, `Next`, `Something else` or other navigation), scrolling it into
 view first when the card is scrolled, even when the run refuses write approvals.
+A free-text question has no option: its card shows a text entry of its own
+(not the choice card's `Something else`), and HITL presses the card's `Skip`, so
+the task goes on without an answer.
 A build without that heading reads the question's options from the
 bound task's transcript instead and click the first option of the question on
 screen (Claude Desktop shows one per page, marked `2 of 3`; without a marker, the
@@ -1097,6 +1117,13 @@ First-party Linux reset first ends an
 active task, proved by its terminal result: `Skip` on each open question page,
 then `Stop`, and, if the desktop cannot, from claude.ai through the source host.
 It opens a new-task link only when no Stop control is present.
+Claude fetches a pasted file link (a Google Drive file, say) as an attachment,
+starting about a second after the paste, and drops a Send press while the
+composer shows `Loading attachment`. A fetch that fails (`Couldn't attach this
+file`) keeps the prompt. So for a prompt with a link, first-party Linux waits
+until no attachment has loaded for 3 seconds before it presses Send. If an
+attachment is still loading after 60 seconds, MST clears its own prompt and
+fails the case with `attachment_not_loaded` without pressing Send.
 First-party Linux presses `Send message` (or `Start task`) once, then waits up
 to 20 seconds for Claude to take the prompt, which empties the composer. If
 every scan in that time shows the whole prompt and no Stop control, Claude

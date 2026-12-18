@@ -17,6 +17,11 @@ import {
   fetchCloudFile,
   listCloudSessions,
 } from './claudeAi.js';
+import { readCloudArtifact, readCloudDoc } from './claudeAiFrames.js';
+import {
+  cloudCreatedDocs,
+  cloudPublishedArtifacts,
+} from './cloudDeliverables.js';
 import {
   assertFirstPartyServers,
   bindFirstPartyServers,
@@ -38,6 +43,7 @@ import {
   type CoworkCloudControlResponse,
   type CoworkCloudPreparation,
 } from './cloudControlProtocol.js';
+import { isStoredPrompt } from './storedPrompt.js';
 
 /** Submissions the source authorizes per trial: the trial and one retry. */
 const ATTEMPTS_PER_TRIAL = 2;
@@ -547,7 +553,11 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
             events,
             currentTask.startedAt
           );
-          if (!metadata || cloudInitialMessage(events) !== currentTask.prompt)
+          // Claude stores the prompt without its surrounding whitespace.
+          if (
+            !metadata ||
+            !isStoredPrompt(cloudInitialMessage(events), currentTask.prompt)
+          )
             throw new Error(
               'Source cloud evidence does not bind this prompt and start time.'
             );
@@ -624,6 +634,29 @@ async function openPool(options: CoworkAccountPoolOptions): Promise<{
         case 'file':
           requireReadable(request.sessionId);
           return fetchCloudFile(port, request.sessionId, request.path);
+        case 'artifact':
+        case 'doc': {
+          // Only what the session's own events published or created: the
+          // signed-in account can open every Artifact and doc it owns.
+          requireReadable(request.sessionId);
+          const { sessionId, url, artifactId } = request;
+          const events = await fetchCloudEvents(port, sessionId);
+          const refs =
+            request.method === 'artifact'
+              ? cloudPublishedArtifacts(events)
+              : cloudCreatedDocs(events);
+          if (
+            !refs.some(
+              (ref) => ref.url === url && ref.artifactId === artifactId
+            )
+          )
+            throw new Error(
+              `Cloud task ${sessionId} has no ${request.method === 'artifact' ? 'published Artifact' : 'created doc'} ${url}.`
+            );
+          return request.method === 'artifact'
+            ? readCloudArtifact(port, { url, artifactId })
+            : readCloudDoc(port, { url, artifactId });
+        }
       }
     }
     return {

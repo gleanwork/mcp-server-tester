@@ -319,13 +319,23 @@ export async function connectAtspiDesktopUi(
           throw unavailable();
         const characters = [...text];
         const parts: string[] = [];
+        // AT-SPI counts characters, but Chromium finds a link by its UTF-16
+        // offset, which runs ahead after a character outside the BMP (an
+        // emoji). Either offset must name a link after the last one found.
+        let units = 0;
+        let last = -1;
         for (let offset = 0; offset < characters.length; offset++) {
-          if (characters[offset] !== '\ufffc') {
-            parts.push(characters[offset]!);
+          const character = characters[offset]!;
+          units += character.length;
+          if (character !== '\ufffc') {
+            parts.push(character);
             continue;
           }
-          const index = await bus.linkIndex(ref, offset);
-          if (index < 0) throw unavailable();
+          let index = await bus.linkIndex(ref, offset);
+          if (index <= last && units - 1 !== offset)
+            index = await bus.linkIndex(ref, units - 1);
+          if (index <= last) throw unavailable();
+          last = index;
           const hyperlink = await bus.link(ref, index);
           if ((await bus.anchorCount(hyperlink)) !== 1) throw unavailable();
           const object = await bus.linkObject(hyperlink, 0);
