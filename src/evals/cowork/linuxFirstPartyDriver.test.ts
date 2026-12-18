@@ -854,6 +854,65 @@ describe('first-party Linux workflow', () => {
     expect(ui.prompt).toBe('');
   });
 
+  it.each(['snapshot', 'readText', 'clear'] as const)(
+    'still fails attachment_not_loaded when its cleanup %s fails',
+    async (failing) => {
+      // Cleanup runs after the attachment wait gives up; a failed scan, read
+      // or clear there must not replace the case's real failure.
+      let pastedAt = Infinity;
+      const late = () => Date.now() - pastedAt >= 60_000;
+      class FailingUi extends AccountUi {
+        override async snapshot(): Promise<readonly LinuxUiNode[]> {
+          if (failing === 'snapshot' && late()) throw new Error('scan failed');
+          return super.snapshot();
+        }
+        override async readText(): Promise<string> {
+          if (failing === 'readText' && late()) throw new Error('read failed');
+          return super.readText();
+        }
+        override async clear(): Promise<void> {
+          if (failing === 'clear') {
+            this.actions.push('clear');
+            throw new Error('clear failed');
+          }
+          await super.clear();
+        }
+      }
+      const ui = new FailingUi();
+      ui.afterPaste = () => {
+        pastedAt = Date.now();
+        ui.extra = [node('loading', 'Loading attachment', 'static')];
+      };
+      expect(
+        await run(
+          'submit',
+          ui,
+          { prompt: 'See https://drive.google.com/x' },
+          300_000
+        )
+      ).toMatchObject({ status: 'failed', error: 'attachment_not_loaded' });
+      expect(ui.actions.includes('clear')).toBe(failing === 'clear');
+      expect(ui.actions).not.toContain('Start task');
+    }
+  );
+
+  it('fails on the deadline, not the attachment, when the call ends during the wait', async () => {
+    const ui = new AccountUi();
+    ui.afterPaste = () => {
+      ui.extra = [node('loading', 'Loading attachment', 'static')];
+    };
+    expect(
+      await run(
+        'submit',
+        ui,
+        { prompt: 'See https://drive.google.com/x' },
+        20_000
+      )
+    ).toMatchObject({ status: 'failed', error: 'deadline_exceeded' });
+    expect(ui.actions).not.toContain('clear');
+    expect(ui.actions).not.toContain('Start task');
+  });
+
   it('presses at once for a prompt without a link', async () => {
     const ui = new AccountUi();
     ui.extra = [node('loading', 'Loading attachment', 'static')];
