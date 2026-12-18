@@ -44,6 +44,7 @@ import {
   cloudTrialMetadata,
   coworkClaudeAi,
   fetchCloudFile,
+  mirrorCloudSessions,
   restoreClaudeAiConnectors,
   SETTLE_PROGRAM,
   setClaudePageRetryDelaysForTests,
@@ -4308,4 +4309,50 @@ describe('settling a task from its claude.ai page', () => {
     });
     expect(settle(['Decline', 'Decline']).clicked).toEqual([]);
   });
+});
+
+describe('mirroring claude.ai sessions', () => {
+  async function started(
+    intervalMs: number
+  ): Promise<ReturnType<typeof mirrorCloudSessions>> {
+    const dir = await mkdtemp(join(tmpdir(), 'mst-mirror-'));
+    let listed!: () => void;
+    const firstList = new Promise<void>((resolve) => (listed = resolve));
+    const mirror = mirrorCloudSessions({
+      port: 0,
+      dir,
+      sinceMs: Date.now(),
+      intervalMs,
+      async listSessions() {
+        listed();
+        return [];
+      },
+    });
+    await firstList;
+    // Let the first sync finish, so the mirror is waiting for the next one.
+    for (let i = 0; i < 5; i += 1)
+      await new Promise((resolve) => setImmediate(resolve));
+    return mirror;
+  }
+
+  it('stops at once, without waiting for the next sync', async () => {
+    const mirror = await started(60_000);
+    const before = Date.now();
+    await mirror.stop();
+    expect(Date.now() - before).toBeLessThan(1_000);
+  });
+
+  it('stops even when the timer for the next sync never fires', async () => {
+    // A test that fakes timers and goes back to real ones drops the pending
+    // wait; stopping must not depend on it.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let mirror: ReturnType<typeof mirrorCloudSessions>;
+    try {
+      mirror = await started(2_000);
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await mirror.stop();
+  }, 5_000);
 });
