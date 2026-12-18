@@ -6,6 +6,21 @@
 
 
 
+
+## v2.0.0-rc.9 (2026-12-18)
+
+#### :rocket: Enhancement
+* [#693](https://github.com/gleanwork/mcp-server-tester/pull/693) feat(evals): keep the files codex and ChatGPT agents write, and their native session ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#692](https://github.com/gleanwork/mcp-server-tester/pull/692) feat(cowork): save what a first-party task delivered outside outputs/ ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+
+#### :bug: Bug Fix
+* [#694](https://github.com/gleanwork/mcp-server-tester/pull/694) fix(cowork): keep first-party Linux trials going on links, emoji and question cards ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+* [#689](https://github.com/gleanwork/mcp-server-tester/pull/689) fix(telemetry): keep Claude subagent calls under the tool that launched them ([@jay-zhang-glean](https://github.com/jay-zhang-glean))
+
+#### Committers: 2
+- Chenhao Yang ([@chenhao-yang-glean](https://github.com/chenhao-yang-glean))
+- Jay Zhang ([@jay-zhang-glean](https://github.com/jay-zhang-glean))
+
 ## v2.0.0-rc.8 (2026-12-15)
 
 #### :rocket: Enhancement
