@@ -224,11 +224,11 @@ describe('the coordinator', () => {
 
   it('reads progress and the run from what MST prints', () => {
     expect(readLine('[mst] shard 3/20: glean case-1 #1 collected')).toEqual({
-      collected: true,
+      collected: 'glean case-1 #1',
     });
     expect(
       readLine('[mst] grade shard 2/20: glean vs baseline case-1 graded')
-    ).toEqual({ graded: true });
+    ).toEqual({ graded: 'glean vs baseline case-1' });
     expect(readLine('[mst] 2 trials are missing: the run is partial.')).toEqual(
       { partial: true }
     );
@@ -244,6 +244,8 @@ describe('the coordinator', () => {
     const log: string[] = [];
     const fake = fakeMst([
       [
+        '[mst] shard 1/2: glean a #1 collected',
+        // Saved again once measured, as a ChatGPT batch does: one trial.
         '[mst] shard 1/2: glean a #1 collected',
         '[mst] 1 trials are missing: the run is partial.',
         'Output: /opt/mst/results/runs/20261020T120100Z-aaaaaa',
