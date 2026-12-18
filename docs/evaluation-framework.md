@@ -721,9 +721,29 @@ its files in Anthropic's cloud VM, under `/mnt/user-data/outputs/`. claude.ai
 lists no task's files, so when the task ends MST reads each output path the
 task named (the files it sent the user, the ones its tools wrote, other output
 paths its events mention) and saves what claude.ai serves as the same
-`outputs/`, up to 10 MiB a file, 50 files and 100 MiB a task. `outputs.json`
-beside it lists each file with its status (`saved`, `missing`, `too_large`,
-`not_a_file` or `error`); a file that can't be read doesn't fail the trial. Before anything grades the trial, MST
+`outputs/`, up to 10 MiB a file, 50 files and 100 MiB a task. A file
+claude.ai refuses (too large, or a read that keeps failing) is rebuilt from
+the task's Write and Edit results when they hold its text; one claude.ai says
+is absent or a folder is not. `outputs/` also gets what the task delivered
+outside the folder, as ACE exports it: a file it sent the user from elsewhere
+in its sandbox under its file name (rebuilt from Write and Edit, and only when
+that matches the size it sent), each Artifact it published with claude.ai's
+Artifact tool (including `publish_files`, which records ownership in its
+text) under `claude-artifacts/<link id>/` as claude.ai serves it
+(when claude.ai lists the task among the Artifact's editors), each Claude Docs
+doc it created as `claude-docs/<link id>/<title>.html` (at least the revision
+the task last saw; markup nested deeper than 256 elements is not saved), and each widget it drew in the chat as
+`claude-widgets/<title>.html` (a `chart_display` chart as a table of its data
+beside its spec). A deliverable whose name would overwrite a saved file is skipped (a widget
+gets a numbered name instead); all of it counts toward 200 files and the 100 MiB. `outputs.json`
+beside it lists each file with its status (`saved`, `rebuilt`, `missing`,
+`too_large`, `not_a_file` or `error`) and each deliverable under
+`deliverables`; a file or deliverable that can't be read, rendered or
+written is recorded there with its error and doesn't fail the trial. Only
+the Artifact tool's results name an Artifact, and only the Claude Docs
+server's name a doc (older Claude Desktop builds name both servers by a
+UUID, as they do every claude.ai connector): another MCP server's result
+that looks like theirs names nothing. Before anything grades the trial, MST
 copies what `include` names and nothing else: an allowlist, so a credential
 or setting the client didn't anticipate is never copied. In a pattern, `*`
 matches any characters of one name, but not a leading `.`, as in a shell. A

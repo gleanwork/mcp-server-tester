@@ -287,10 +287,24 @@ uses `MST_COWORK_CLOUD_CONTROL_SOCKET`. This relay exposes no Chrome cookies,
 DevTools access or general HTTP access; the separate credential plugin owns
 explicitly authorized account-session staging. `dispatch` permits only preparation,
 exact authorized prompt/task binding, completion proof, verification,
-restoration and bounded session/event reads. The source owns the server labels,
+restoration, bounded session, event and output file reads, and reads of the
+Artifacts and Claude Docs docs an observed session's own events published or
+created (the source opens each in a background tab of its signed-in Chrome and
+closes it after). The source owns the server labels,
 connector policies, write declarations, model and prompt sequence from the
 bundle. A worker cannot widen them. The relay must reject unknown properties,
 bound UTF-8 frames to 16 MiB including the newline, and serialize requests.
+
+The relay must forward every method of the protocol, the request schema in
+[`cloudControlProtocol.ts`](../src/evals/cowork/cloudControlProtocol.ts):
+`prepare`, `beginTask`, `bindTask`, `confirmTaskComplete`, `settleTask`,
+`verify`, `restore`, `listSessions`, `events`, `file` (an output file),
+`artifact` (a published Artifact's served files) and `doc` (a created Claude
+Docs doc's markup). A relay that allows only the methods it was built with
+tears down on the first one it doesn't know: an older plugin relay without
+`file`, `artifact` and `doc` fails the case right after MST first saves a
+finished task's outputs, with "Cowork source cloud control disconnected or
+sent invalid evidence". Update the plugin with MST.
 
 Keep the source and relay attached through verified restoration and final
 `close()`. Normal worker socket closure after acknowledged restoration allows
@@ -417,7 +431,8 @@ started with. MST checks the bound servers' tools instead, less those the bindin
 denies, once Claude acknowledges the binding without errors. It saves the check as `connector-policy.json` beside the
 audit log, including the prepared tool list when validation fails. The files
 the task wrote in its cloud VM are saved as the trial's `outputs/`, with
-`outputs.json` beside them (see
+`outputs.json` beside them, and so are the Artifacts it published, the Claude
+Docs docs it created and the widgets it drew in the chat (see
 [Client artifacts](evaluation-framework.md#client-artifacts)). If the server
 changes its catalog during a task, MST fails the check instead of silently
 accepting new tools. Start a new run to prepare against the changed catalog.

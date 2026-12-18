@@ -30,9 +30,17 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { z } from 'zod';
 import { createCoworkCloudControlClient } from './cloudControlClient.js';
 import {
+  CoworkCloudArtifactReadSchema,
+  CoworkCloudDocReadSchema,
   CoworkCloudFileReadSchema,
   CoworkCloudPreparationSchema,
 } from './cloudControlProtocol.js';
+import {
+  readCloudArtifact,
+  readCloudDoc,
+  type ClaudeFrameRef,
+} from './claudeAiFrames.js';
+import type { CloudArtifactRead, CloudDocRead } from './cloudDeliverables.js';
 import {
   MAX_CLOUD_OUTPUT_BYTES,
   cloudOutputName,
@@ -868,6 +876,11 @@ function mirrorCloudSessions(options: {
   listSessions?: () => Promise<CloudSessionSummary[]>;
   events?: (sessionId: string) => Promise<CloudSessionEvent[]>;
   file?: (sessionId: string, path: string) => Promise<CloudFileRead>;
+  artifact?: (
+    sessionId: string,
+    ref: ClaudeFrameRef
+  ) => Promise<CloudArtifactRead>;
+  doc?: (sessionId: string, ref: ClaudeFrameRef) => Promise<CloudDocRead>;
 }): {
   stop(): Promise<void>;
   bindSession(sessionId?: string): void;
@@ -921,10 +934,24 @@ function mirrorCloudSessions(options: {
         // Outputs first: a finished audit is read as the trial's whole
         // record, so its files must already be beside it.
         if (cloudTaskFinished(events))
-          await saveCloudOutputs(join(options.dir, id), events, (path) =>
-            options.file
-              ? options.file(session.id, path)
-              : fetchCloudFile(options.port, session.id, path)
+          await saveCloudOutputs(
+            join(options.dir, id),
+            events,
+            (path) =>
+              options.file
+                ? options.file(session.id, path)
+                : fetchCloudFile(options.port, session.id, path),
+            {
+              sessionId: session.id,
+              artifact: (ref) =>
+                options.artifact
+                  ? options.artifact(session.id, ref)
+                  : readCloudArtifact(options.port, ref),
+              doc: (ref) =>
+                options.doc
+                  ? options.doc(session.id, ref)
+                  : readCloudDoc(options.port, ref),
+            }
           );
         await writeAtomic(
           join(options.dir, id, 'audit.jsonl'),
@@ -1305,6 +1332,16 @@ export function coworkClaudeAi(
           async file(sessionId, path) {
             return CoworkCloudFileReadSchema.parse(
               await control.call({ method: 'file', sessionId, path })
+            );
+          },
+          async artifact(sessionId, ref) {
+            return CoworkCloudArtifactReadSchema.parse(
+              await control.call({ method: 'artifact', sessionId, ...ref })
+            );
+          },
+          async doc(sessionId, ref) {
+            return CoworkCloudDocReadSchema.parse(
+              await control.call({ method: 'doc', sessionId, ...ref })
             );
           },
         });
