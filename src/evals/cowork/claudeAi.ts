@@ -866,9 +866,10 @@ async function writeAtomic(path: string, content: string): Promise<void> {
 /**
  * Copies Cowork sessions whose first user prompt was sent after `sinceMs`
  * into `dir`, every `intervalMs`, until stopped. Cloud VM creation can
- * precede the prompt. Only submitted tasks are mirrored and bound.
+ * precede the prompt. Only submitted tasks are mirrored and bound. `stop()`
+ * waits for a sync in progress, never for the wait between syncs.
  */
-function mirrorCloudSessions(options: {
+export function mirrorCloudSessions(options: {
   port: number;
   dir: string;
   sinceMs: number;
@@ -972,17 +973,26 @@ function mirrorCloudSessions(options: {
     }
     sessionErrors = errors;
   };
+  // Stopping ends the wait itself, so it never depends on the timer firing.
+  let wake: (() => void) | undefined;
   const loop = (async () => {
     while (!stopped) {
       await sync();
-      await new Promise((resolve) =>
-        setTimeout(resolve, options.intervalMs ?? 2_000)
-      );
+      if (stopped) break;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, options.intervalMs ?? 2_000);
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      wake = undefined;
     }
   })();
   return {
     async stop() {
       stopped = true;
+      wake?.();
       await loop;
     },
     bindSession(sessionId) {
