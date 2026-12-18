@@ -107,7 +107,7 @@ What a client did in one trial, in order: tool calls (MCP or the client's own), 
 _Avoid_: trace, trajectory, log, response
 
 **Client artifacts**:
-A bounded copy of the files a client kept for one trial (such as a Cowork session's folder, or the rollout trace of the Codex CLI or ChatGPT Work), taken from the paths the client names as evidence, for judges to read. A rollout trace is a file bundle, not an OpenTelemetry trace. A run that keeps full transcripts stores the copy at `artifacts/<variant>/<case-id>/<trial>/`.
+A bounded copy of the files a client kept for one trial (such as a Cowork session's folder; the rollout trace of the Codex CLI or ChatGPT Work; or the files a Codex or ChatGPT agent created or changed in its working folder, in an outputs folder with their list in `outputs.json`, and its native session log, `native-session.jsonl`), taken from the paths the client names as evidence, for judges to read. A rollout trace is a file bundle, not an OpenTelemetry trace. A run that keeps full transcripts stores the copy at `artifacts/<variant>/<case-id>/<trial>/`.
 _Avoid_: attachments, session dump
 
 **Failure diagnosis**:

@@ -479,6 +479,7 @@ describe('ChatGPT batch app lifecycle', () => {
       'cleanup:stop',
       'cleanup:restore_config',
       'cleanup:start',
+      'cleanup:remove_workspace',
     ]);
   });
   it('retains ownership until batch disposal after an uncertain query', async () => {
@@ -667,6 +668,8 @@ describe('ChatGPT Linux native lifecycle', () => {
       ]);
       expect(session.sessionsRoot).toBe(join(home, '.codex/sessions'));
       expect(session.evidenceDir).toBe(join(home, 'evidence'));
+      // Tasks open in the profile's trusted project, which holds their files.
+      expect(session.taskFolder).toBe('/tmp/ws');
       expect(vi.mocked(installCodexConfig).mock.calls[0]).toEqual([
         expect.objectContaining({
           configPath: join(home, '.codex/config.toml'),
@@ -961,7 +964,7 @@ describe('ChatGPT AI-driven macOS lifecycle', () => {
     });
   });
   it('opens Codex-surface tasks in an empty, trusted workspace it removes after', async () => {
-    // A Codex task needs a folder; ChatGPT Work makes its own.
+    // A Codex task needs a folder; ChatGPT Work gets one too (below).
     const result = await turnOf(run('gpt-test', { surface: 'codex' }));
     const { trustedProject } = vi.mocked(installCodexConfig).mock
       .calls[0]![1] as {
@@ -996,6 +999,7 @@ describe('ChatGPT AI-driven macOS lifecycle', () => {
       configName: 'selected',
       model: 'gpt-test',
       reasoningEffort: 'low',
+      trustedProject: expect.stringContaining('mst-chatgpt-workspace-'),
       builtinToolPolicy: expect.objectContaining({
         webSearch: 'disabled',
         disabledFeatures: ['apps', 'in_app_browser'],
@@ -1003,10 +1007,10 @@ describe('ChatGPT AI-driven macOS lifecycle', () => {
     });
     expect(restore).toHaveBeenCalledWith({ archiveChanges: true });
     expect(runAnthropicComputerUseSubmission).toHaveBeenCalledTimes(1);
-    // ChatGPT Work makes its own folder: no MST workspace for it.
+    // ChatGPT Work opens in MST's workspace too, so MST knows its files.
     expect(
-      vi.mocked(runAnthropicComputerUseSubmission).mock.calls[0]![1]
-    ).not.toHaveProperty('workspace');
+      vi.mocked(runAnthropicComputerUseSubmission).mock.calls[0]![1].workspace
+    ).toEqual(expect.stringContaining('mst-chatgpt-workspace-'));
   });
   it('rejects reserved MCP namespaces before touching the app', async () => {
     const { turn, error } = await batchOfOne('Say done', {

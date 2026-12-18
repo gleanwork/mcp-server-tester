@@ -691,6 +691,21 @@ describe('ChatGPT', () => {
     );
   });
 
+  it('opens a ChatGPT Work task in Work mode in the workspace', async () => {
+    const run = await runActions([FILL, { action: 'screenshot' }], {
+      plans: [[ENTER]],
+      application: 'chatgpt',
+      chatgptSurface: 'chatgpt-work',
+      workspace: '/private/tmp/mst workspace',
+    });
+    expect(run.urls).toEqual([
+      'codex://threads/new?mode=work&path=%2Fprivate%2Ftmp%2Fmst%20workspace',
+    ]);
+    expect(firstText(run.request)).toContain(
+      'opened a fresh draft in its own folder'
+    );
+  });
+
   it('uses the shared loop with the app, model and effort instructions', async () => {
     const run = await runActions([FILL, { action: 'screenshot' }], {
       plans: [[ENTER, ENTER]],

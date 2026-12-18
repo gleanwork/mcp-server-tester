@@ -36,6 +36,7 @@ const lifecycle = vi.hoisted(() => ({
   restart: vi.fn(),
   dispose: vi.fn(),
   traceRoot: undefined as string | undefined,
+  taskFolder: undefined as string | undefined,
 }));
 vi.mock('./chatgptSetup/session.js', () => ({
   ChatgptAppSession: class {
@@ -45,6 +46,9 @@ vi.mock('./chatgptSetup/session.js', () => ({
     dispose = lifecycle.dispose;
     get rolloutTraceRoot() {
       return lifecycle.traceRoot;
+    }
+    get taskFolder() {
+      return lifecycle.taskFolder;
     }
     telemetry = { scope: 'batch', id: 'test-batch' };
     app = { name: 'ChatGPT', version: '1.2026.300', source: 'installed' };
@@ -96,6 +100,7 @@ const metadata = {
 beforeEach(async () => {
   home.value = await mkdtemp(join(tmpdir(), 'chatgpt-v2-test-'));
   lifecycle.traceRoot = undefined;
+  lifecycle.taskFolder = undefined;
   lifecycle.prepare.mockReset().mockResolvedValue(undefined);
   lifecycle.restart.mockReset().mockResolvedValue(undefined);
   lifecycle.dispose.mockReset().mockResolvedValue(undefined);
@@ -202,7 +207,7 @@ describe('ChatGPT and Codex app sessions', () => {
           rolloutTrace: { bundles: 1, files: 1 },
         });
         expect(artifacts).toMatchObject({
-          include: ['codex-rollout-trace'],
+          include: ['outputs.json', 'codex-rollout-trace'],
           temporary: true,
         });
         await expect(
@@ -317,6 +322,189 @@ describe('ChatGPT and Codex app sessions', () => {
     }
   });
 
+  it('keeps the files the turn left in the task folder, and its native session', async () => {
+    const folder = join(home.value, 'workspace');
+    await mkdir(folder);
+    await writeFile(join(folder, 'old.txt'), 'before');
+    await writeFile(join(folder, 'kept.txt'), 'same');
+    lifecycle.taskFolder = folder;
+    const native = join(home.value, 'rollout-session.jsonl');
+    const turnContext = `{"type":"turn_context","payload":{"cwd":${JSON.stringify(folder)}}}\n`;
+    await writeFile(
+      native,
+      '{"type":"session_meta","token":"fixture-secret"}\n' + turnContext
+    );
+    vi.mocked(runChatgptTurn).mockImplementation(async () => {
+      await writeFile(join(folder, 'old.txt'), 'after');
+      await mkdir(join(folder, 'out'));
+      await writeFile(join(folder, 'out', 'plan.md'), '# Plan');
+      return {
+        success: true,
+        response: 'answer',
+        toolCalls: [],
+        clientMetadata: {
+          ...metadata,
+          artifacts: [
+            {
+              kind: 'transcript',
+              name: 'ChatGPT native session',
+              path: native,
+              contentType: 'application/x-ndjson',
+            },
+          ],
+        },
+      };
+    });
+    const session = await CHATGPT_CLIENT.open!(
+      { config, input: requests()[0]!.input },
+      context
+    );
+    let artifacts: ClientArtifacts | undefined;
+    try {
+      const { result } = await session.run({
+        caseId: 'files',
+        trial: 0,
+        input: { prompt: 'query' },
+      });
+      artifacts = result.artifacts;
+      expect(artifacts!.include).toEqual([
+        'outputs.json',
+        'outputs',
+        'native-session.jsonl',
+      ]);
+      expect(
+        JSON.parse(await readFile(join(artifacts!.dir, 'outputs.json'), 'utf8'))
+      ).toMatchObject({
+        enumeration: 'workspace_snapshot',
+        files: [
+          { path: 'old.txt', change: 'modified', bytes: 5 },
+          { path: 'out/plan.md', change: 'added' },
+        ],
+      });
+      expect(
+        await readFile(
+          join(artifacts!.dir, 'outputs', 'out', 'plan.md'),
+          'utf8'
+        )
+      ).toBe('# Plan');
+      expect(
+        await readFile(join(artifacts!.dir, 'native-session.jsonl'), 'utf8')
+      ).toBe('{"type":"session_meta","token":"[REDACTED]"}\n' + turnContext);
+    } finally {
+      await session.close();
+      if (artifacts) await rm(artifacts.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the finished turn's result when it can't keep its files", async () => {
+    const folder = join(home.value, 'workspace');
+    await mkdir(folder);
+    lifecycle.taskFolder = folder;
+    const before = process.env.TMPDIR;
+    vi.mocked(runChatgptTurn).mockImplementation(async () => {
+      // Nothing can be made in the temporary directory, as on a full disk.
+      process.env.TMPDIR = join(home.value, 'gone');
+      return {
+        success: true,
+        response: 'answer',
+        toolCalls: [],
+        clientMetadata: metadata,
+      };
+    });
+    const session = await CHATGPT_CLIENT.open!(
+      { config, input: requests()[0]!.input },
+      context
+    );
+    try {
+      const { result } = await session.run({
+        caseId: 'files',
+        trial: 0,
+        input: { prompt: 'query' },
+      });
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+      expect(result.finalText).toBe('answer');
+      expect(result.artifacts).toBeUndefined();
+      expect(result.telemetry).toMatchObject({
+        workspaceFiles: {
+          enumeration: 'unavailable',
+          reason: "MST couldn't keep the trial's files (ENOENT)",
+        },
+      });
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+      await session.close();
+    }
+  });
+
+  it.each([
+    [
+      'ran in another folder',
+      '{"type":"turn_context","payload":{"cwd":"/elsewhere"}}\nnot json "turn_context"\n',
+      'the turn ran in /elsewhere, not the task folder',
+    ],
+    [
+      "doesn't name its folder",
+      '{"type":"turn_context","payload":{}}\n',
+      "the native session doesn't say which folder the turn ran in",
+    ],
+  ])(
+    'keeps no files from a turn whose session %s',
+    async (_name, nativeText, reason) => {
+      const folder = join(home.value, 'workspace');
+      await mkdir(folder);
+      lifecycle.taskFolder = folder;
+      const native = join(home.value, 'rollout-session.jsonl');
+      await writeFile(native, nativeText);
+      vi.mocked(runChatgptTurn).mockImplementation(async () => {
+        await writeFile(join(folder, 'plan.md'), '# Plan');
+        return {
+          success: true,
+          response: 'answer',
+          toolCalls: [],
+          clientMetadata: {
+            ...metadata,
+            artifacts: [
+              {
+                kind: 'transcript',
+                name: 'ChatGPT native session',
+                path: native,
+                contentType: 'application/x-ndjson',
+              },
+            ],
+          },
+        };
+      });
+      const session = await CHATGPT_CLIENT.open!(
+        { config, input: requests()[0]!.input },
+        context
+      );
+      let artifacts: ClientArtifacts | undefined;
+      try {
+        const { result } = await session.run({
+          caseId: 'files',
+          trial: 0,
+          input: { prompt: 'query' },
+        });
+        artifacts = result.artifacts;
+        expect(artifacts!.include).toEqual([
+          'outputs.json',
+          'native-session.jsonl',
+        ]);
+        expect(
+          JSON.parse(
+            await readFile(join(artifacts!.dir, 'outputs.json'), 'utf8')
+          )
+        ).toEqual({ enumeration: 'unavailable', reason, files: [] });
+      } finally {
+        await session.close();
+        if (artifacts)
+          await rm(artifacts.dir, { recursive: true, force: true });
+      }
+    }
+  );
+
   it('does not collect a duplicate native session trace', async () => {
     lifecycle.traceRoot = join(home.value, 'native-traces');
     await mkdir(lifecycle.traceRoot);
@@ -341,10 +529,16 @@ describe('ChatGPT and Codex app sessions', () => {
         trial: 0,
         input: { prompt: 'query' },
       });
-      expect(result.artifacts).toBeUndefined();
+      // Only the record that its files are unknown.
+      expect(result.artifacts?.include).toEqual(['outputs.json']);
+      await rm(result.artifacts!.dir, { recursive: true, force: true });
       expect(result.telemetry).toMatchObject({
         rolloutTrace: {
           notKept: 'No unique native thread was attributed to this trial.',
+        },
+        workspaceFiles: {
+          enumeration: 'unavailable',
+          reason: 'no unique native thread was attributed to this trial',
         },
       });
     } finally {
@@ -396,7 +590,7 @@ describe('ChatGPT and Codex app sessions', () => {
       if (result.artifacts) kept.push(result.artifacts);
       // The failure stands; only the earlier trial's trace is withheld.
       expect(result.error).toBe('timed out');
-      expect(result.artifacts).toBeUndefined();
+      expect(result.artifacts?.include).toEqual(['outputs.json']);
       expect(result.telemetry).toMatchObject({
         rolloutTrace: {
           notKept: 'No unique native thread was attributed to this trial.',

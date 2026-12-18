@@ -167,10 +167,17 @@ export class ChatgptAppSession {
   /** Linux: where native evidence is copied before profile teardown. */
   evidenceDir?: string;
   /**
-   * macOS Codex surface: an empty, trusted folder each task opens in (a Codex
-   * task needs one). ChatGPT Work makes its own. Linux's profile owns its own.
+   * macOS: an empty, trusted folder each task opens in, on either surface, so
+   * MST knows where its files are. Linux's profile owns its own.
    */
   workspace?: string;
+  /**
+   * The folder each task opens in, which holds the files it writes: the
+   * profile's trusted project on Linux, `workspace` on macOS.
+   */
+  get taskFolder(): string | undefined {
+    return this.workspace ?? this.#profile?.install.trustedProject;
+  }
   /** The app this session runs and its version, which each trial records. */
   app?: ClientApp;
   /** Queries MST submitted, to tell its chats from any others. */
@@ -260,7 +267,7 @@ export class ChatgptAppSession {
         environment.CODEX_ROLLOUT_TRACE_ROOT = this.rolloutTraceRoot;
       }
       if (settings.codexSetup) {
-        if (!this.#profile && chatgptSurface(config) === 'codex')
+        if (!this.#profile)
           this.workspace = await realpath(
             await mkdtemp(join(tmpdir(), 'mst-chatgpt-workspace-'))
           );

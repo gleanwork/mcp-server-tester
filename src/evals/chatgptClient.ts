@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { readFile, realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { variantToolMetadata } from './evalConfig.js';
@@ -55,7 +56,12 @@ import {
 import { removedClientOptions } from './renamedKeys.js';
 import { DEFAULT_COMPUTER_USE_MODEL } from './cowork/computerUseLoop.js';
 import { withClientApp } from './installedApp.js';
-import { keepRolloutTrace } from './rolloutTraceCopy.js';
+import { keepRolloutTrace, type ArtifactLimits } from './rolloutTraceCopy.js';
+import {
+  keepTrialEvidence,
+  snapshotWorkspace,
+  type WorkspaceBaseline,
+} from './workspaceFiles.js';
 
 /**
  * Why `clientOptions.surface` fails: the surface is the client now (ADR
@@ -401,6 +407,9 @@ function desktopAdapter(
           (target) => target.server
         ),
       ]);
+      // Trials run one at a time in the task folder, so what changes there
+      // during the turn is this trial's (workspaceFiles.ts).
+      const baseline = await snapshotWorkspace(appSession.taskFolder);
       // Eval prompts stay unchanged. Server selection is verified from native calls,
       // not enforced by adding evaluator instructions to the model's context.
       const result = await runChatgptTurn(
@@ -473,26 +482,47 @@ function desktopAdapter(
       // check, may still have requests worth preserving; a thread an earlier
       // trial claimed must never give this trial that trial's prompts.
       const traceThread = claimed ? sessionId : undefined;
-      const trace = !appSession.rolloutTraceRoot
-        ? undefined
-        : traceThread
-          ? await keepRolloutTrace(appSession.rolloutTraceRoot, {
-              rootThreadId: traceThread,
-              noTrace:
-                'The desktop backend wrote no rollout trace for the attributed native thread.',
-              // As the transcript is redacted.
-              secrets,
-            })
+      // The same holds for the files the turn left and its native session.
+      const native = claimed ? nativeSessionPath(result) : undefined;
+      const nativeSession = native
+        ? await readFile(native).catch(() => undefined)
+        : undefined;
+      // Never fails: a turn that finished keeps its result.
+      const traceRoot = appSession.rolloutTraceRoot;
+      const kept = await keepTrialEvidence({
+        baseline: claimed
+          ? await ranInFolder(baseline, nativeSession)
           : {
-              telemetry: {
-                bundles: 0,
-                notKept:
-                  'No unique native thread was attributed to this trial.',
-              },
-            };
+              unavailable:
+                'no unique native thread was attributed to this trial',
+            },
+        ...(nativeSession ? { nativeSession } : {}),
+        secrets,
+        ...(traceRoot
+          ? {
+              keepTrace: async (limits: ArtifactLimits) =>
+                traceThread
+                  ? keepRolloutTrace(traceRoot, {
+                      rootThreadId: traceThread,
+                      noTrace:
+                        'The desktop backend wrote no rollout trace for the attributed native thread.',
+                      // As the transcript is redacted.
+                      secrets,
+                      limits,
+                    })
+                  : {
+                      telemetry: {
+                        bundles: 0,
+                        notKept:
+                          'No unique native thread was attributed to this trial.',
+                      },
+                    },
+            }
+          : {}),
+      });
       const caseResult: ClientRunResult = {
         ...transcript,
-        ...(trace?.artifacts ? { artifacts: trace.artifacts } : {}),
+        ...(kept.artifacts ? { artifacts: kept.artifacts } : {}),
         ...(ending ? { ending } : {}),
         // The native turn's own times, when it was bound.
         ...(session?.startedAt ? { startedAt: session.startedAt } : {}),
@@ -500,7 +530,8 @@ function desktopAdapter(
         durationMs: Date.now() - started,
         ...(result.success ? { llmDurationMs: result.llmDurationMs } : {}),
         telemetry: {
-          ...(trace ? { rolloutTrace: trace.telemetry } : {}),
+          ...(kept.rolloutTrace ? { rolloutTrace: kept.rolloutTrace } : {}),
+          workspaceFiles: kept.workspaceFiles,
           caseExecution: {
             status: executionTrusted ? 'completed' : 'failed',
             continuation: executionTrusted ? 'allowed' : 'restart',
@@ -644,3 +675,54 @@ export const CODEX_APP_LINUX_CLIENT = desktopClient(
   codexAppLinux
 );
 export const CODEX_APP_CLIENT = desktopClient(CODEX_APP_PRODUCT, codexAppMacos);
+
+/**
+ * The native session file a turn was matched to: on Linux MST's copy of it
+ * (chatgpt/evidence.ts), on macOS the app's own file.
+ */
+function nativeSessionPath(turn: ChatgptTurn): string | undefined {
+  return turn.clientMetadata?.artifacts.find(
+    (artifact) => artifact.kind === 'transcript'
+  )?.path;
+}
+
+/**
+ * `baseline`, if the native session says each of its turns ran in the
+ * baseline's folder (`turn_context.cwd`); otherwise why its files are
+ * unknown. A task the app opened elsewhere wrote its files there.
+ */
+async function ranInFolder(
+  baseline: WorkspaceBaseline,
+  session: Buffer | undefined
+): Promise<WorkspaceBaseline> {
+  if (!('root' in baseline)) return baseline;
+  const folders = new Set<string>();
+  for (const line of session?.toString('utf8').split('\n') ?? []) {
+    if (!line.includes('"turn_context"')) continue;
+    try {
+      const record = JSON.parse(line) as {
+        type?: unknown;
+        payload?: { cwd?: unknown };
+      };
+      if (
+        record.type === 'turn_context' &&
+        typeof record.payload?.cwd === 'string'
+      )
+        folders.add(record.payload.cwd);
+    } catch {
+      // A torn line names no folder.
+    }
+  }
+  if (!folders.size)
+    return {
+      unavailable:
+        "the native session doesn't say which folder the turn ran in",
+    };
+  const canonical = (folder: string) =>
+    realpath(folder).catch(() => resolve(folder));
+  const root = await canonical(baseline.root);
+  for (const folder of folders)
+    if ((await canonical(folder)) !== root)
+      return { unavailable: `the turn ran in ${folder}, not the task folder` };
+  return baseline;
+}

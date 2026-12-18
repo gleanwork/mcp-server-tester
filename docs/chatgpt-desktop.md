@@ -87,6 +87,19 @@ against the completed native turn. Linux does not guess mappings from model IDs
 to display labels such as `5.6 Terra Medium`. Linux rejects `clientOptions.configPath`
 (unless it equals `$HOME/.codex/config.toml`) and `chatgptSessionRoot`.
 
+## Files and the native session
+
+Each task opens in one folder MST made for the batch: the profile's trusted
+project on Linux, and an empty trusted folder on macOS, for either surface.
+Trials run in it one at a time. MST hashes the folder's files before each
+prompt and, after the turn, keeps the files the task created or changed under
+the trial's [client artifacts](evaluation-framework.md#client-artifacts)
+(`outputs/` and `outputs.json`), with the matched native session file as
+`native-session.jsonl`. MST keeps the files only when each of the session's
+turns ran in that folder (its `turn_context.cwd`); otherwise they're unknown
+(`"enumeration": "unavailable"`). As with the rollout trace, a turn that
+wasn't uniquely attributed to the trial keeps neither.
+
 ## The native rollout trace
 
 The `chatgpt` client keeps the desktop backend's rollout trace by default.
@@ -159,11 +172,13 @@ MST checks the eval's servers before it touches the app
 ready, MST doesn't stop, reconfigure or restart ChatGPT, and each trial of the
 batch ends as a retryable setup failure.
 
-Before each case, MST chooses File > New Chat itself, since the app stays on
-the previous case's conversation, and the planner pastes the query rather than
-typing it. ChatGPT Work makes its own folder for a task. For `codex-app`, MST
-opens the draft in an empty, trusted folder it creates for the run and removes
-afterwards.
+Before each case, MST opens a new draft itself, since the app stays on the
+previous case's conversation, and the planner pastes the query rather than
+typing it. MST opens each draft in an empty, trusted folder it creates for
+the run and removes afterwards: a ChatGPT Work task in Work mode, as ACE opens
+one (`codex://threads/new?mode=work&path=<folder>`), and a `codex-app` task
+with `codex://new?path=<folder>`. Only without that folder does MST choose
+File > New Chat instead.
 
 When a case stalls, its chat is still mid-turn, and ChatGPT answers MST's quit
 with "Quit ChatGPT? Active local chats on this machine will be interrupted".

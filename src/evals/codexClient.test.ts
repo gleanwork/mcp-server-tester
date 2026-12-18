@@ -2,18 +2,21 @@ import { existsSync, statSync } from 'node:fs';
 import {
   chmod,
   link,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
+  readlink,
   realpath,
   rename,
   rm,
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { parse } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MCPConfig } from '../config/mcpConfig.js';
@@ -67,6 +70,10 @@ const sdk = vi.hoisted(() => ({
   traceQuotesKey: undefined as boolean | undefined,
   /** Hard-link the trial's config.toml into the trace, as a shell could. */
   traceLinksConfig: undefined as boolean | undefined,
+  /** Files the agent writes in its working directory, by their path in it. */
+  writes: undefined as Record<string, string> | undefined,
+  /** Runs during the turn, after the writes. */
+  onTurn: undefined as (() => Promise<void>) | undefined,
 }));
 
 /** A rollout trace bundle as Codex writes one for a thread. */
@@ -129,6 +136,12 @@ vi.mock('@openai/codex-sdk', () => ({
             'utf8'
           );
           sdk.homeMode = statSync(join(env.CODEX_HOME!, 'config.toml')).mode;
+          for (const [name, content] of Object.entries(sdk.writes ?? {})) {
+            const file = join(String(sdk.thread!.workingDirectory), name);
+            await mkdir(join(file, '..'), { recursive: true });
+            await writeFile(file, content);
+          }
+          await sdk.onTurn?.();
           if (env.CODEX_ROLLOUT_TRACE_ROOT && !sdk.noTrace) {
             clientTraceDirs.push(join(env.CODEX_ROLLOUT_TRACE_ROOT, '..'));
             const bundle = await writeTraceBundle(
@@ -589,9 +602,58 @@ describe('codex-cli client run', () => {
     expect(existsSync(String(sdk.thread!.workingDirectory))).toBe(false);
     // The rollout trace is kept by default, as a copy: Codex's is gone.
     expect(existsSync(env.CODEX_ROLLOUT_TRACE_ROOT!)).toBe(false);
-    expect(result.artifacts?.include).toEqual([CODEX_ROLLOUT_TRACE_DIR]);
+    expect(result.artifacts?.include).toEqual([
+      'outputs.json',
+      'native-session.jsonl',
+      CODEX_ROLLOUT_TRACE_DIR,
+    ]);
     expect(result.telemetry!.rolloutTrace).toMatchObject({ bundles: 1 });
     await rm(result.artifacts!.dir, { recursive: true, force: true });
+  });
+
+  it('keeps the files the agent wrote in its working directory, and its session', async () => {
+    sdk.writes = { 'report.md': '# Q3 sk-gateway', 'data/rows.csv': 'a,b' };
+    const result = await CODEX_CLIENT.run!(
+      { prompt: 'x', servers: [] },
+      { type: 'codex-cli' },
+      context(GATEWAY)
+    );
+    const dir = result.artifacts!.dir;
+    try {
+      expect(result.artifacts!.include).toEqual([
+        'outputs.json',
+        'outputs',
+        'native-session.jsonl',
+        CODEX_ROLLOUT_TRACE_DIR,
+      ]);
+      // The credential is replaced, as in the transcript.
+      expect(await readFile(join(dir, 'outputs', 'report.md'), 'utf8')).toBe(
+        '# Q3 [REDACTED]'
+      );
+      expect(
+        await readFile(join(dir, 'outputs', 'data', 'rows.csv'), 'utf8')
+      ).toBe('a,b');
+      expect(
+        JSON.parse(await readFile(join(dir, 'outputs.json'), 'utf8'))
+      ).toMatchObject({
+        enumeration: 'workspace_snapshot',
+        files: [
+          { path: 'data/rows.csv', change: 'added', bytes: 3 },
+          { path: 'report.md', change: 'added' },
+        ],
+      });
+      expect(
+        await readFile(join(dir, 'native-session.jsonl'), 'utf8')
+      ).toContain('"call_id":"call_1"');
+      expect(result.telemetry!.workspaceFiles).toMatchObject({
+        enumeration: 'workspace_snapshot',
+        files: 2,
+        nativeSession: { bytes: expect.any(Number) },
+      });
+    } finally {
+      sdk.writes = undefined;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('keeps no rollout trace with rolloutTrace false', async () => {
@@ -602,7 +664,11 @@ describe('codex-cli client run', () => {
     );
     const env = sdk.options!.env as Record<string, string>;
     expect(env).not.toHaveProperty('CODEX_ROLLOUT_TRACE_ROOT');
-    expect(result).not.toHaveProperty('artifacts');
+    expect(result.artifacts?.include).toEqual([
+      'outputs.json',
+      'native-session.jsonl',
+    ]);
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
     expect(result.telemetry).not.toHaveProperty('rolloutTrace');
   });
 
@@ -758,14 +824,183 @@ describe('codex-cli client run', () => {
     expect(sdk.thread).toBeUndefined();
   });
 
-  it('runs in a given cwd, and keeps it', async () => {
-    await CODEX_CLIENT.run!(
+  it('runs one trial at a time in a given cwd, and keeps what it wrote there', async () => {
+    await writeFile(join(cwd, 'notes.md'), 'before');
+    sdk.writes = { 'plan.md': '# Plan' };
+    const result = await CODEX_CLIENT.run!(
       { prompt: 'x', servers: [] },
       { type: 'codex-cli', cwd },
       context(GATEWAY)
     );
+    try {
+      expect(sdk.thread!.workingDirectory).toBe(cwd);
+      // The trial's edits stay in the cwd; only they are the trial's files.
+      expect(await readFile(join(cwd, 'plan.md'), 'utf8')).toBe('# Plan');
+      expect(
+        JSON.parse(
+          await readFile(join(result.artifacts!.dir, 'outputs.json'), 'utf8')
+        ).files
+      ).toEqual([
+        expect.objectContaining({ path: 'plan.md', change: 'added' }),
+      ]);
+    } finally {
+      sdk.writes = undefined;
+      await rm(result.artifacts!.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs each of concurrent trials in its own copy of the cwd', async () => {
+    await writeFile(join(cwd, 'notes.md'), 'before');
+    sdk.writes = { 'notes.md': 'after', 'plan.md': '# Plan' };
+    let copy = '';
+    const result = await CODEX_CLIENT.run!(
+      { prompt: 'x', servers: [] },
+      { type: 'codex-cli', cwd, sandbox: 'workspace-write' },
+      { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
+    );
+    try {
+      copy = String(sdk.thread!.workingDirectory);
+      expect(copy).not.toBe(cwd);
+      expect(basename(copy)).toBe(basename(cwd));
+      // The cwd itself is untouched; the copy is removed with the trial.
+      expect(await readFile(join(cwd, 'notes.md'), 'utf8')).toBe('before');
+      expect(existsSync(join(cwd, 'plan.md'))).toBe(false);
+      expect(existsSync(copy)).toBe(false);
+      expect(
+        JSON.parse(
+          await readFile(join(result.artifacts!.dir, 'outputs.json'), 'utf8')
+        ).files.map((file: { path: string; change: string }) => [
+          file.path,
+          file.change,
+        ])
+      ).toEqual([
+        ['notes.md', 'modified'],
+        ['plan.md', 'added'],
+      ]);
+    } finally {
+      sdk.writes = undefined;
+      await rm(result.artifacts!.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('copies the hidden files and links of the cwd as they are', async () => {
+    await mkdir(join(cwd, '.git'));
+    await writeFile(join(cwd, '.git', 'HEAD'), 'ref');
+    await symlink('missing.md', join(cwd, 'link.md'));
+    let seen: string[] = [];
+    sdk.onTurn = async () => {
+      const dir = String(sdk.thread!.workingDirectory);
+      seen = [
+        await readFile(join(dir, '.git', 'HEAD'), 'utf8'),
+        await readlink(join(dir, 'link.md')),
+      ];
+    };
+    try {
+      const result = await CODEX_CLIENT.run!(
+        { prompt: 'x', servers: [] },
+        { type: 'codex-cli', cwd, sandbox: 'danger-full-access' },
+        { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
+      );
+      await rm(result.artifacts!.dir, { recursive: true, force: true });
+    } finally {
+      sdk.onTurn = undefined;
+    }
+    expect(seen).toEqual(['ref', 'missing.md']);
+  });
+
+  it('copies the folder a linked cwd names, not the link', async () => {
+    const real = join(cwd, 'real');
+    await mkdir(real);
+    await writeFile(join(real, 'notes.md'), 'before');
+    const linked = join(cwd, 'linked');
+    await symlink(real, linked);
+    sdk.writes = { 'notes.md': 'after' };
+    let wasLink: boolean | undefined;
+    sdk.onTurn = async () => {
+      wasLink = (
+        await lstat(String(sdk.thread!.workingDirectory))
+      ).isSymbolicLink();
+    };
+    try {
+      const result = await CODEX_CLIENT.run!(
+        { prompt: 'x', servers: [] },
+        { type: 'codex-cli', cwd: linked, sandbox: 'workspace-write' },
+        { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
+      );
+      await rm(result.artifacts!.dir, { recursive: true, force: true });
+      expect(basename(String(sdk.thread!.workingDirectory))).toBe('linked');
+    } finally {
+      sdk.writes = undefined;
+      sdk.onTurn = undefined;
+    }
+    expect(wasLink).toBe(false);
+    // The trial's edit went to its copy, not to the folder the link names.
+    expect(await readFile(join(real, 'notes.md'), 'utf8')).toBe('before');
+  });
+
+  it('runs concurrent trials in the cwd itself when the sandbox is read-only', async () => {
+    const result = await CODEX_CLIENT.run!(
+      { prompt: 'x', servers: [] },
+      { type: 'codex-cli', cwd, sandbox: 'read-only' },
+      { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
+    );
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
     expect(sdk.thread!.workingDirectory).toBe(cwd);
-    expect(existsSync(cwd)).toBe(true);
+    expect(sdk.thread!.sandboxMode).toBe('read-only');
+  });
+
+  it("says which cwd it couldn't copy, and what to do", async () => {
+    // A socket in the cwd, which no copy takes.
+    const server = createServer();
+    await new Promise<void>((done) => server.listen(join(cwd, 'socket'), done));
+    sdk.thread = undefined;
+    try {
+      await expect(
+        CODEX_CLIENT.run!(
+          { prompt: 'x', servers: [] },
+          { type: 'codex-cli', cwd, sandbox: 'workspace-write' },
+          { evalConfig: { ...evalConfig, concurrency: 2 }, env: GATEWAY }
+        )
+      ).rejects.toThrow(
+        new RegExp(
+          `^codex: couldn't copy cwd ${cwd} for a trial that runs at the same time as others \\(.+\\)\\. Remove what can't be copied, such as a FIFO or socket, from it, or run its trials one at a time \\(concurrency 1\\)\\.$`
+        )
+      );
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+    expect(sdk.thread).toBeUndefined();
+  });
+
+  it("keeps the finished turn's result when it can't keep its files", async () => {
+    const before = process.env.TMPDIR;
+    // After the turn, nothing can be made in the temporary directory, as on
+    // a full disk.
+    sdk.onTurn = async () => {
+      process.env.TMPDIR = join(cwd, 'gone');
+    };
+    let result: Awaited<ReturnType<NonNullable<typeof CODEX_CLIENT.run>>>;
+    try {
+      result = await CODEX_CLIENT.run!(
+        { prompt: 'x', servers: [] },
+        { type: 'codex-cli' },
+        context(GATEWAY)
+      );
+    } finally {
+      sdk.onTurn = undefined;
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+    }
+    expect(result.error).toBeUndefined();
+    expect(result.finalText).toBe('Done.');
+    expect(result.artifacts).toBeUndefined();
+    expect(result.telemetry).toMatchObject({
+      workspaceFiles: {
+        enumeration: 'unavailable',
+        reason: "MST couldn't keep the trial's files (ENOENT)",
+      },
+      rolloutTrace: { notKept: expect.any(String) },
+    });
   });
 
   it('reports the rollout trace Codex wrote as the trial artifacts', async () => {
@@ -782,7 +1017,11 @@ describe('codex-cli client run', () => {
       const env = sdk.options!.env as Record<string, string>;
       expect(result.artifacts).toEqual({
         dir: expect.any(String),
-        include: [CODEX_ROLLOUT_TRACE_DIR],
+        include: [
+          'outputs.json',
+          'native-session.jsonl',
+          CODEX_ROLLOUT_TRACE_DIR,
+        ],
         temporary: true,
       });
       const dir = result.artifacts!.dir;
@@ -852,7 +1091,8 @@ describe('codex-cli client run', () => {
     );
     const env = sdk.options!.env as Record<string, string>;
     expect(result.error).toBeUndefined();
-    expect(result).not.toHaveProperty('artifacts');
+    expect(result.artifacts?.include).not.toContain(CODEX_ROLLOUT_TRACE_DIR);
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
     expect(result.telemetry!.rolloutTrace).toEqual({
       bundles: 1,
       notKept:
@@ -871,7 +1111,8 @@ describe('codex-cli client run', () => {
     );
     const env = sdk.options!.env as Record<string, string>;
     expect(result.error).toBeUndefined();
-    expect(result).not.toHaveProperty('artifacts');
+    expect(result.artifacts?.include).not.toContain(CODEX_ROLLOUT_TRACE_DIR);
+    await rm(result.artifacts!.dir, { recursive: true, force: true });
     expect(result.telemetry!.rolloutTrace).toEqual({
       bundles: 0,
       notKept: expect.stringMatching(/no rollout trace.*0\.124/),
@@ -888,7 +1129,7 @@ describe('codex-cli client run', () => {
     );
     try {
       expect(result.error).toMatch(/timed out/);
-      expect(result.artifacts?.include).toEqual([CODEX_ROLLOUT_TRACE_DIR]);
+      expect(result.artifacts?.include).toContain(CODEX_ROLLOUT_TRACE_DIR);
       expect(result.telemetry!.rolloutTrace).toMatchObject({ bundles: 1 });
     } finally {
       if (result.artifacts)

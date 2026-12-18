@@ -9,7 +9,9 @@
  * extras out of the result (no plugins, apps, memories, bundled skills,
  * history or update checks). Explicit `authCacheDirectories` may link only
  * dedicated persistent auth state into that home. Nothing secret is passed as
- * an argument. The home and any generated working directory are removed after.
+ * an argument. The home and any generated working directory are removed after,
+ * once the trial has kept the files the agent wrote in a generated working
+ * directory and the session's rollout file (workspaceFiles.ts).
  *
  * The transcript is Codex's own record (see codexTranscript.ts): its streamed events,
  * and the session's rollout file for each model response's usage and the
@@ -82,6 +84,11 @@ import {
   CODEX_REASONING_EFFORTS,
   reasoningEffortOption,
 } from './reasoningEffort.js';
+import {
+  keepTrialEvidence,
+  snapshotWorkspace,
+  type WorkspaceBaseline,
+} from './workspaceFiles.js';
 
 /** How long a trial may run when the eval sets no `timeout`. */
 const DEFAULT_TIMEOUT_MS = 300_000;
@@ -146,7 +153,9 @@ export const CodexClientSchema = z
     /**
      * The directory Codex runs in, relative to the working directory of the
      * process running the eval. By default an empty temporary directory,
-     * removed afterwards.
+     * removed afterwards. With `concurrency` over 1 and a sandbox that can
+     * write, each trial runs in its own copy of it instead (of the folder it
+     * names, if it's a link), removed afterwards.
      */
     cwd: z.string().min(1).optional().meta({
       'x-defaultDescription':
@@ -507,12 +516,42 @@ async function runCodex(
     | undefined;
   try {
     await linkAuthCacheDirectories(home, options.authCacheDirectories);
-    const cwd =
-      options.cwd !== undefined
-        ? path.resolve(options.cwd)
-        : (workDir = await mkdtemp(path.join(os.tmpdir(), 'mst-workdir-')));
-    if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
-      throw new Error(`codex: cwd ${cwd} is not a directory.`);
+    const configured =
+      options.cwd !== undefined ? path.resolve(options.cwd) : undefined;
+    if (
+      configured !== undefined &&
+      !fs.statSync(configured, { throwIfNoEntry: false })?.isDirectory()
+    )
+      throw new Error(`codex: cwd ${configured} is not a directory.`);
+    const sandboxMode = options.sandbox ?? codexSandboxMode(env);
+    // What the agent writes there is the trial's (workspaceFiles.ts). Trials
+    // that run at once in a configured cwd would change each other's files,
+    // so each gets its own copy-on-write copy of it, removed afterwards. One
+    // trial at a time runs in the cwd itself, after the earlier trials' edits,
+    // and so does every trial in a read-only sandbox, which writes nothing.
+    let cwd: string;
+    if (configured === undefined)
+      cwd = workDir = await mkdtemp(path.join(os.tmpdir(), 'mst-workdir-'));
+    else if (
+      (context.evalConfig?.concurrency ?? 1) > 1 &&
+      sandboxMode !== 'read-only'
+    ) {
+      workDir = await mkdtemp(path.join(os.tmpdir(), 'mst-codex-cwd-'));
+      cwd = path.join(workDir, path.basename(configured));
+      // The folder a linked cwd names: a copy of the link would share it.
+      await fs.promises
+        .cp(await fs.promises.realpath(configured), cwd, {
+          recursive: true,
+          verbatimSymlinks: true,
+          mode: fs.constants.COPYFILE_FICLONE,
+        })
+        .catch((error: unknown) => {
+          throw new Error(
+            `codex: couldn't copy cwd ${configured} for a trial that runs at the same time as others (${error instanceof Error ? error.message : String(error)}). Remove what can't be copied, such as a FIFO or socket, from it, or run its trials one at a time (concurrency 1).`
+          );
+        });
+    } else cwd = configured;
+    const baseline: WorkspaceBaseline = await snapshotWorkspace(cwd);
     const hostConfig = context.evalConfig?.telemetry?.host;
     if (hostConfig) receiver = await hostTelemetryReceiver(hostConfig, { env });
     await writeFile(
@@ -551,7 +590,7 @@ async function runCodex(
     });
     const thread = codex.startThread({
       ...(options.model !== undefined ? { model: options.model } : {}),
-      sandboxMode: options.sandbox ?? codexSandboxMode(env),
+      sandboxMode,
       workingDirectory: cwd,
       skipGitRepoCheck: true,
       approvalPolicy: 'never',
@@ -586,16 +625,13 @@ async function runCodex(
     const endedAt = new Date().toISOString();
     const threadId = stream.find((e) => e.event.type === 'thread.started')
       ?.event.thread_id as string | undefined;
-    const transcript = buildCodexTranscript(
-      stream,
-      await findRollout(home, threadId),
-      {
-        servers: labels,
-        ...(options.model ? { model: options.model } : {}),
-        startedAt,
-        endedAt,
-      }
-    );
+    const rollout = await findRollout(home, threadId);
+    const transcript = buildCodexTranscript(stream, rollout, {
+      servers: labels,
+      ...(options.model ? { model: options.model } : {}),
+      startedAt,
+      endedAt,
+    });
     const host =
       receiver && threadId ? await receiver.collect([threadId]) : undefined;
     // As Cowork and Claude Code do: the host's events name each call's
@@ -619,12 +655,22 @@ async function runCodex(
             );
     const durationMs = Date.parse(endedAt) - Date.parse(startedAt);
     const toolMs = transcript.telemetry.toolWallDurationMs;
-    // A copy of its own, redacted: Codex's directory is removed below. The
-    // copy, reported as artifacts, is MST's: it copies it again for the
-    // judges, then removes it (trialArtifacts.ts).
-    const trace = traceDir
-      ? await codexRolloutTrace(traceDir, { secrets })
-      : undefined;
+    // Copies of their own, redacted: Codex's directories are removed below.
+    // The copies, reported as artifacts, are MST's: it copies them again for
+    // the judges, then removes them (trialArtifacts.ts).
+    // Never fails: a turn that finished keeps its result.
+    const traceRoot = traceDir;
+    const kept = await keepTrialEvidence({
+      baseline,
+      ...(rollout !== undefined ? { nativeSession: rollout } : {}),
+      secrets,
+      ...(traceRoot
+        ? {
+            keepTrace: (limits: ArtifactLimits) =>
+              codexRolloutTrace(traceRoot, { secrets, limits }),
+          }
+        : {}),
+    });
     return {
       finalText: transcript.finalText,
       events: transcript.events,
@@ -638,10 +684,11 @@ async function runCodex(
         : {}),
       telemetry: {
         ...transcript.telemetry,
-        ...(trace ? { rolloutTrace: trace.telemetry } : {}),
+        ...(kept.rolloutTrace ? { rolloutTrace: kept.rolloutTrace } : {}),
+        workspaceFiles: kept.workspaceFiles,
       },
       ...(host ? { hostTelemetry: host } : {}),
-      ...(trace?.artifacts ? { artifacts: trace.artifacts } : {}),
+      ...(kept.artifacts ? { artifacts: kept.artifacts } : {}),
       ...(error ? { error } : {}),
       ...(ending ? { ending } : {}),
       ...(failure ? { diagnostics: { failureKind: failure.kind } } : {}),
