@@ -2,13 +2,16 @@ import {
   COMPOSER,
   QUESTION_HEADING,
   QUESTION_NAVIGATION,
+  QUESTION_OTHER_ENTRY,
+  QUESTION_SKIP,
 } from './claudeDesktopUi.js';
 import type { LinuxUiNode } from './linuxUi.js';
 
 /**
  * Claude Desktop's open question (AskUserQuestion) card, as both Linux
  * drivers read it: every question gets its first option, whatever it says,
- * so a question never fails or stops a case.
+ * so a question never fails or stops a case. A free-text question has no
+ * option: it is skipped.
  */
 
 const TEXT_ROLES = ['static', 'text', 'label', 'paragraph', 'heading'];
@@ -57,20 +60,25 @@ export function questionCard(
  * option is checked (into view first too). The first option is the card's
  * first radio, check or toggle control, whatever it says; a card without
  * those has plain-button options, and its first button that isn't one of the
- * card's own controls is the first option. Undefined when the card shows no option yet, or its
- * first option can't be pressed yet: a later pass looks again, and never
- * presses the second option instead.
+ * card's own controls is the first option. A free-text question (a text
+ * entry other than the card's "Something else", and no option) is moved on
+ * by the card's one Skip (into view first too). Undefined when the card shows
+ * no option yet, or its first option can't be pressed yet: a later pass looks
+ * again, and never presses the second option instead.
  */
 export function questionAction(
   card: readonly LinuxUiNode[]
-): { node: LinuxUiNode; kind: 'option' | 'advance' | 'reveal' } | undefined {
+):
+  | { node: LinuxUiNode; kind: 'option' | 'advance' | 'skip' | 'reveal' }
+  | undefined {
   const named = card.filter((node) => node.visible && label(node) !== '');
   const first =
     named.find((node) => CHOICE_ROLES.includes(node.role)) ??
     named.find(
       (node) => node.role === 'button' && !QUESTION_NAVIGATION.test(label(node))
     );
-  if (!first || !first.enabled) return undefined;
+  if (!first) return freeTextSkip(card);
+  if (!first.enabled) return undefined;
   // Once checked, it stays checked out of view: revealing the advance
   // control may scroll it away.
   if (!first.selected)
@@ -87,4 +95,31 @@ export function questionAction(
   return advance[0]!.showing
     ? { node: advance[0]!, kind: 'advance' }
     : { node: advance[0]!, kind: 'reveal' };
+}
+
+/**
+ * A free-text question's Skip: only on a card with a text entry of its own
+ * (not the choice question's "Something else") and one enabled Skip. A card
+ * whose options haven't rendered yet has neither, and waits.
+ */
+function freeTextSkip(
+  card: readonly LinuxUiNode[]
+): { node: LinuxUiNode; kind: 'skip' | 'reveal' } | undefined {
+  const answer = card.some(
+    (node) =>
+      node.visible &&
+      node.role === 'entry' &&
+      !QUESTION_OTHER_ENTRY.test(normalized(node.name))
+  );
+  if (!answer) return undefined;
+  const skips = card.filter(
+    (node) =>
+      node.visible &&
+      node.enabled &&
+      node.role === 'button' &&
+      QUESTION_SKIP.test(label(node))
+  );
+  if (skips.length !== 1) return undefined;
+  const skip = skips[0]!;
+  return { node: skip, kind: skip.showing ? 'skip' : 'reveal' };
 }

@@ -32,12 +32,31 @@ export const STOP_LABELS: readonly string[] = ['Stop response', 'Stop task'];
 /** The prompt composer's entry. */
 export const COMPOSER = 'Write your prompt to Claude';
 /**
+ * What the composer shows while Claude fetches a pasted file link (a Google
+ * Drive file, say) as an attachment. Send is disabled meanwhile.
+ */
+export const ATTACHMENT_LOADING = 'Loading attachment';
+/**
  * The first-run gateway notice: "... a custom inference gateway" (Desktop 18),
  * "... a custom gateway" (Desktop 19). Matched against lowercased text.
  */
 export const GATEWAY_NOTICE = /custom (?:inference )?gateway/;
-/** Claude's heading over an open question card. */
-export const QUESTION_HEADING = /^Claude asked you a question$/i;
+/**
+ * Claude's heading over an open question card: "Claude asked you a question",
+ * or "Claude asked you 2 questions" over a card of several (Desktop 19).
+ */
+export const QUESTION_HEADING =
+  /^Claude asked you (?:a question|[0-9]+ questions)$/i;
+/**
+ * A question card's own Skip: it moves a question on unanswered, the only
+ * way past a free-text question, which has no option to press.
+ */
+export const QUESTION_SKIP = /^Skip$/i;
+/**
+ * The text entry a choice question shows below its options (Desktop 19):
+ * the card's own "type something else", never a free-text question's answer.
+ */
+export const QUESTION_OTHER_ENTRY = /^Something else$/i;
 /**
  * A question card's own controls, never one of its options, by whole name: an
  * option may start with one of these words ("Continue with a quick summary").

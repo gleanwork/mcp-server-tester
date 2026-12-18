@@ -16,10 +16,14 @@ function nodes(...specs: Spec[]): LinuxUiNode[] {
 }
 
 function pick(...specs: Spec[]) {
+  return pickUnder('Claude asked you a question', ...specs);
+}
+
+function pickUnder(heading: string, ...specs: Spec[]) {
   const card = questionCard(
     nodes(
       { name: 'Asking a question', role: 'button' },
-      { name: 'Claude asked you a question', role: 'heading' },
+      { name: heading, role: 'heading' },
       ...specs,
       { name: 'Write your prompt to Claude', role: 'entry' },
       { name: 'Stop response', role: 'button' }
@@ -130,6 +134,94 @@ describe('question card', () => {
         { name: 'Submit', role: 'button' }
       )
     ).toEqual(['advance', 'Submit']);
+  });
+
+  it('reads the card of several questions under its heading', () => {
+    // As Claude Desktop 19 showed a two-question card on 2026-12-16.
+    const page = [
+      {
+        name: 'Which team or scope is this hiring plan for? Choose one of 3 options. Question 1 of 2',
+        role: 'panel',
+      },
+      { name: 'Minimize', role: 'button' },
+      {
+        name: 'Support (Recommended) The only approved-headcount source I found',
+        role: 'toggle button',
+      },
+      { name: 'Engineering', role: 'toggle button' },
+      { name: 'Something else', role: 'entry' },
+      { name: 'Skip', role: 'button' },
+    ];
+    for (const heading of [
+      'Claude asked you 2 questions',
+      'Claude asked you 12 questions',
+    ])
+      expect(pickUnder(heading, ...page)).toEqual([
+        'option',
+        'Support (Recommended) The only approved-headcount source I found',
+      ]);
+    // Scrolled out of view behind tall tool results: brought into view first.
+    expect(
+      pickUnder(
+        'Claude asked you 2 questions',
+        ...page.map((spec) => ({ ...spec, showing: false }))
+      )
+    ).toEqual([
+      'reveal',
+      'Support (Recommended) The only approved-headcount source I found',
+    ]);
+    expect(
+      questionCard(
+        nodes(
+          { name: 'Claude asked you some questions', role: 'heading' },
+          { name: 'One', role: 'toggle button' }
+        )
+      )
+    ).toBeUndefined();
+  });
+
+  it('skips a free-text question, which has no option to press', () => {
+    const question = {
+      name: 'Which GitHub repo is the docs repository? Question 1 of 2',
+      role: 'panel',
+    };
+    expect(
+      pickUnder(
+        'Claude asked you 2 questions',
+        question,
+        { name: 'Minimize', role: 'button' },
+        { name: 'owner/repo, e.g. gleanwork/docs', role: 'entry' },
+        { name: 'Skip', role: 'button' }
+      )
+    ).toEqual(['skip', 'Skip']);
+    // Off screen: brought into view first.
+    expect(
+      pick(
+        question,
+        { name: '', role: 'entry', showing: false },
+        { name: 'Skip', role: 'button', showing: false }
+      )
+    ).toEqual(['reveal', 'Skip']);
+    // A choice question whose options haven't rendered yet waits.
+    expect(
+      pick(
+        question,
+        { name: 'Something else', role: 'entry' },
+        { name: 'Skip', role: 'button' }
+      )
+    ).toBeUndefined();
+    // No Skip, or a Skip it can't press or tell apart: nothing to press.
+    for (const skips of [
+      [],
+      [{ name: 'Skip', role: 'button', enabled: false }],
+      [
+        { name: 'Skip', role: 'button' },
+        { name: 'Skip', role: 'button' },
+      ],
+    ])
+      expect(
+        pick(question, { name: 'Your answer', role: 'entry' }, ...skips)
+      ).toBeUndefined();
   });
 
   it('reads no card without its heading', () => {

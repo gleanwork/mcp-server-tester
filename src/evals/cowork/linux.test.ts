@@ -730,6 +730,27 @@ describe('caller-owned Linux Cowork desktop', () => {
       expect(child.payloads[0]).toBe(JSON.stringify({ questions: [] }));
     }
   );
+  it('counts a skipped free-text question as answered', async () => {
+    child.responses.push({
+      value: {
+        status: 'hitl_checked',
+        action_count: 1,
+        duration_ms: 1,
+        answered: 'skip',
+      },
+    });
+    let checks = 0;
+    const result = await linuxCoworkPlatform.handleHitl({
+      ...options(),
+      isComplete: async () => ++checks > 1,
+      awaitingUser: async () => true,
+    });
+    expect(result).toMatchObject({
+      status: 'hitl_checked',
+      action_count: 1,
+      telemetry: { questions_answered: 1 },
+    });
+  });
   it('answers a clarifying question with its first option, one page per pass, then waits for the task', async () => {
     const asked = {
       id: 'toolu_1',

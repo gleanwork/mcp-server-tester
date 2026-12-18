@@ -572,7 +572,9 @@ function receipt(stdout: string): Receipt | undefined {
       ...(r.scan === 'incomplete' ? { scanIncomplete: true } : {}),
       ...(r.denied === 'folder_request' ? { deniedFolderRequest: true } : {}),
       ...(r.denied === 'approval' ? { declinedApproval: true } : {}),
-      ...(r.answered === 'option' || r.answered === 'advance'
+      ...(r.answered === 'option' ||
+      r.answered === 'advance' ||
+      r.answered === 'skip'
         ? { answered: true }
         : {}),
     };

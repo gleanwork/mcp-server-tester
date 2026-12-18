@@ -14,6 +14,7 @@ import {
 } from './linuxUi.js';
 import { questionAction, questionCard } from './linuxQuestionCard.js';
 import {
+  ATTACHMENT_LOADING,
   COMPOSER,
   SEND_MESSAGE,
   START_TASK,
@@ -101,6 +102,10 @@ const SKIP_SETTLE_MS = 1_500;
  * once. A press it never took leaves the whole prompt there.
  */
 const SEND_TAKEN_MS = 20_000;
+/** A link's attachment fetch: the quiet time before Send, and its limit. */
+const ATTACHMENT_QUIET_MS = 3_000;
+const ATTACHMENT_LOAD_MS = 60_000;
+const LINK = /https?:\/\//i;
 /** Scans while waiting for Send to be taken, spaced to spare the bus. */
 const SEND_SCAN_INTERVAL_MS = 1_000;
 const TEXT_ROLES = ['static', 'text', 'label', 'paragraph', 'heading'];
@@ -518,6 +523,7 @@ class FirstPartyDriver {
       }
     });
     const tail = normalized(prompt).slice(-200);
+    if (LINK.test(prompt)) await this.attachmentsSettled(tail);
     let revealed = false;
     await this.poll(
       10_000,
@@ -571,6 +577,53 @@ class FirstPartyDriver {
       throw new DriverFailure('submission_not_taken');
     }
     return this.receipt('submitted');
+  }
+
+  /**
+   * Claude fetches a pasted file link (a Google Drive file, say) as an
+   * attachment. The fetch starts up to a second or more after the paste, and
+   * Claude drops a Send press while it shows "Loading attachment"; a fetch
+   * that fails keeps the prompt. So a prompt with a link waits until no
+   * attachment has loaded for ATTACHMENT_QUIET_MS before its one press. A
+   * fetch that never ends clears MST's unsent prompt and fails the case.
+   */
+  async attachmentsSettled(tail: string): Promise<void> {
+    let quietSince = Date.now();
+    try {
+      await this.poll(
+        ATTACHMENT_LOAD_MS,
+        'attachment_not_loaded',
+        async (nodes) => {
+          if (
+            nodes.some(
+              (node) => node.visible && node.name.startsWith(ATTACHMENT_LOADING)
+            )
+          ) {
+            quietSince = Date.now();
+            return null;
+          }
+          return Date.now() - quietSince >= ATTACHMENT_QUIET_MS ? true : null;
+        }
+      );
+    } catch (error) {
+      if (
+        !(error instanceof DriverFailure) ||
+        error.message !== 'attachment_not_loaded'
+      )
+        throw error;
+      const nodes = await this.bounded(() => this.ui.snapshot()).catch(
+        () => []
+      );
+      const entries = controls(nodes, [COMPOSER], ['entry']);
+      if (entries.length === 1) {
+        const text = await this.bounded(() =>
+          this.ui.readText(entries[0]!)
+        ).catch(() => '');
+        if (normalized(text).endsWith(tail))
+          await this.action(() => this.ui.clear(entries[0]!)).catch(() => {});
+      }
+      throw error;
+    }
   }
 
   /**

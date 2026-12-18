@@ -60,6 +60,7 @@ import {
   type CloudPermissionState,
   type PermissionPatch,
 } from './claudeAiConnectors.js';
+import { isStoredPrompt } from './storedPrompt.js';
 
 const run = promisify(execFile);
 
@@ -1445,7 +1446,10 @@ export function coworkClaudeAi(
         !configuration ||
         submittedPrompt === undefined ||
         transcript.binding?.kind !== 'exact-initial-prompt' ||
-        transcript.candidate.metadata.initialMessage !== submittedPrompt ||
+        !isStoredPrompt(
+          transcript.candidate.metadata.initialMessage,
+          submittedPrompt
+        ) ||
         !sessionId ||
         !/^cse_[0-9A-Za-z_]+$/.test(sessionId)
       )

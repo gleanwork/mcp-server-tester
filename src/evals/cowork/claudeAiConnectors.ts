@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { describeError } from '../../utils/describeError.js';
 import { surfacedTools } from '../claudeCodeEvents.js';
 import { CoworkSetupMismatchError } from './interaction.js';
+import { storedPromptSha256 } from './storedPrompt.js';
 
 const ToolPolicySchema = z.enum(['allow', 'ask', 'block', 'inherit']);
 export const CloudConnectorsSchema = z
@@ -479,6 +480,17 @@ function sha256(text: string): string {
 }
 
 /**
+ * The hashes a journal can hold for the task whose session has this stored
+ * first prompt: that of the form Claude stores, which this build records, and
+ * the exact text's, which earlier builds recorded.
+ */
+function promptHashes(initialMessage: string): string[] {
+  return [
+    ...new Set([storedPromptSha256(initialMessage), sha256(initialMessage)]),
+  ];
+}
+
+/**
  * A task begun but never bound: its submit failed, or the worker lost its
  * receipt. claude.ai says which. No session started since, once a submit would
  * have shown, means nothing was sent: release it. One whose prompt is the
@@ -520,14 +532,16 @@ async function resolveUnboundTask(
   const mine = sessions.filter(
     (session) =>
       task.promptSha256 !== undefined &&
-      sha256(session.initialMessage) === task.promptSha256
+      promptHashes(session.initialMessage).includes(task.promptSha256)
   );
   // A task whose prompt isn't known could be any of them.
   const unknown = sessions.filter(
     (session) =>
       !mine.includes(session) &&
       (task.promptSha256 === undefined ||
-        !otherPrompts.has(sha256(session.initialMessage)))
+        !promptHashes(session.initialMessage).some((hash) =>
+          otherPrompts.has(hash)
+        ))
   );
   // Another unbound task with the same prompt can own the session: settling
   // would end a task still running.
@@ -793,7 +807,9 @@ export async function configureCloudConnectors(
           journalPath,
           withPendingTask(current, id, {
             startedAt: new Date().toISOString(),
-            ...(prompt === undefined ? {} : { promptSha256: sha256(prompt) }),
+            ...(prompt === undefined
+              ? {}
+              : { promptSha256: storedPromptSha256(prompt) }),
           })
         );
       });

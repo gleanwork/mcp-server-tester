@@ -3045,6 +3045,37 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
       await expect(stat(journal())).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it('binds the session Claude stored without the prompt surrounding whitespace', async () => {
+      // As comp-145 and comp-152 were on 2026-12-16: a case input with a
+      // leading space, and one with a trailing newline.
+      for (const padded of [` ${PROMPT}`, `${PROMPT}\n`]) {
+        const input = bundle();
+        input.batches[0]!.requests[0]!.input.prompt = padded;
+        const { control, call } = await controller(input);
+        expect((await call({ method: 'prepare' })).ok).toBe(true);
+        expect((await call({ method: 'beginTask', prompt: padded })).ok).toBe(
+          true
+        );
+        const events = promptEvents({ tools: [SEARCH] });
+        const session = addTrial(events);
+        // Still only the task's own prompt.
+        events[0]!.payload.message = { role: 'user', content: `${PROMPT}!` };
+        expect(
+          (await call({ method: 'bindTask', sessionId: session.id })).ok
+        ).toBe(false);
+        events[0]!.payload.message = { role: 'user', content: PROMPT };
+        expect(
+          (await call({ method: 'bindTask', sessionId: session.id })).ok
+        ).toBe(true);
+        expect(await saved()).toMatchObject({
+          pendingTask: { sessionId: session.id },
+        });
+        expect((await call({ method: 'restore' })).ok).toBe(true);
+        await drive(control.close());
+        account.sessions.length = 0;
+      }
+    });
+
     it('binds only source-observed exact prompt/time and restores only after provider terminal evidence', async () => {
       const { control, call } = await controller();
       await call({ method: 'prepare' });

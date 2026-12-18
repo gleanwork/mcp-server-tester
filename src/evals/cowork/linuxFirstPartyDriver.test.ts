@@ -795,6 +795,134 @@ describe('first-party Linux workflow', () => {
     }
   );
 
+  it('waits out the attachment fetch of a pasted link before its one press', async () => {
+    // Claude starts fetching a pasted Google Drive link about a second after
+    // the paste and drops a press while "Loading attachment" shows.
+    class FetchingUi extends AccountUi {
+      pressedAt?: number;
+      override async activate(target: LinuxUiNode): Promise<void> {
+        if (target.name === 'Start task') {
+          this.pressedAt = Date.now();
+          this.ignoresSubmit = this.extra.length > 0;
+        }
+        await super.activate(target);
+      }
+    }
+    const ui = new FetchingUi();
+    let pasted: number | undefined;
+    ui.afterPaste = () => {
+      pasted = Date.now();
+    };
+    ui.onSnapshot = () => {
+      const since = pasted === undefined ? -1 : Date.now() - pasted;
+      ui.extra =
+        since >= 1_200 && since < 1_800
+          ? [node('loading', 'Loading attachment', 'static')]
+          : [];
+    };
+    const prompt = 'Read https://docs.google.com/document/d/x/edit';
+    expect(await submit(ui, prompt)).toMatchObject({
+      status: 'submitted',
+      action_count: 5,
+    });
+    expect(ui.sent).toBe(prompt);
+    expect(ui.actions.filter((action) => action === 'Start task')).toEqual([
+      'Start task',
+    ]);
+    expect(ui.pressedAt).toBeGreaterThanOrEqual(1_700 + 3_000);
+  });
+
+  it('clears its own prompt and never presses when a link attachment never loads', async () => {
+    const ui = new AccountUi();
+    ui.afterPaste = () => {
+      ui.extra = [node('loading', 'Loading attachment', 'static')];
+    };
+    expect(
+      await run(
+        'submit',
+        ui,
+        { prompt: 'See https://drive.google.com/x' },
+        300_000
+      )
+    ).toEqual({
+      status: 'failed',
+      error: 'attachment_not_loaded',
+      action_count: 3,
+      duration_ms: 60_000,
+    });
+    expect(ui.actions).toEqual(['open cowork', 'paste', 'clear']);
+    expect(ui.prompt).toBe('');
+  });
+
+  it.each(['snapshot', 'readText', 'clear'] as const)(
+    'still fails attachment_not_loaded when its cleanup %s fails',
+    async (failing) => {
+      // Cleanup runs after the attachment wait gives up; a failed scan, read
+      // or clear there must not replace the case's real failure.
+      let pastedAt = Infinity;
+      const late = () => Date.now() - pastedAt >= 60_000;
+      class FailingUi extends AccountUi {
+        override async snapshot(): Promise<readonly LinuxUiNode[]> {
+          if (failing === 'snapshot' && late()) throw new Error('scan failed');
+          return super.snapshot();
+        }
+        override async readText(): Promise<string> {
+          if (failing === 'readText' && late()) throw new Error('read failed');
+          return super.readText();
+        }
+        override async clear(): Promise<void> {
+          if (failing === 'clear') {
+            this.actions.push('clear');
+            throw new Error('clear failed');
+          }
+          await super.clear();
+        }
+      }
+      const ui = new FailingUi();
+      ui.afterPaste = () => {
+        pastedAt = Date.now();
+        ui.extra = [node('loading', 'Loading attachment', 'static')];
+      };
+      expect(
+        await run(
+          'submit',
+          ui,
+          { prompt: 'See https://drive.google.com/x' },
+          300_000
+        )
+      ).toMatchObject({ status: 'failed', error: 'attachment_not_loaded' });
+      expect(ui.actions.includes('clear')).toBe(failing === 'clear');
+      expect(ui.actions).not.toContain('Start task');
+    }
+  );
+
+  it('fails on the deadline, not the attachment, when the call ends during the wait', async () => {
+    const ui = new AccountUi();
+    ui.afterPaste = () => {
+      ui.extra = [node('loading', 'Loading attachment', 'static')];
+    };
+    expect(
+      await run(
+        'submit',
+        ui,
+        { prompt: 'See https://drive.google.com/x' },
+        20_000
+      )
+    ).toMatchObject({ status: 'failed', error: 'deadline_exceeded' });
+    expect(ui.actions).not.toContain('clear');
+    expect(ui.actions).not.toContain('Start task');
+  });
+
+  it('presses at once for a prompt without a link', async () => {
+    const ui = new AccountUi();
+    ui.extra = [node('loading', 'Loading attachment', 'static')];
+    expect(await run('submit', ui, { prompt: 'no link here' })).toEqual({
+      status: 'submitted',
+      action_count: 3,
+      duration_ms: 0,
+    });
+  });
+
   it('leaves an unchanged composer to session binding when Claude starts the task', async () => {
     const ui = new AccountUi();
     ui.ignoresSubmit = true;
@@ -1430,6 +1558,46 @@ describe('the open question card', () => {
     const ui = cardUi({ ...first, selected: true }, node('submit', 'Submit'));
     expect(await run('answer', ui)).toMatchObject({ answered: 'advance' });
     expect(ui.actions).toEqual(['Submit']);
+  });
+
+  it('answers a card of several questions under its own heading, off screen too', async () => {
+    // As Claude Desktop 19 showed it on 2026-12-16, below tall tool results.
+    const ui = new AccountUi();
+    ui.extra = [
+      node('asking', 'Asking a question'),
+      node('heading', 'Claude asked you 2 questions', 'heading'),
+      node(
+        'text',
+        'Which set should I analyze? Choose one of 3 options. Question 1 of 2',
+        'panel'
+      ),
+      { ...first, showing: false },
+      node('b', 'Search-narrowed pass', 'toggle button'),
+      node('else', 'Something else', 'entry'),
+      node('skip', 'Skip'),
+    ];
+    expect(
+      await run('answer', ui, { questions: [{ labels: ['Other'] }] })
+    ).toMatchObject({ status: 'hitl_checked', action_count: 1 });
+    expect(ui.actions).toEqual(['reveal']);
+    ui.extra[3] = first;
+    expect(await run('answer', ui)).toMatchObject({ answered: 'option' });
+    expect(ui.actions).toEqual(['reveal', first.name]);
+  });
+
+  it('skips a free-text question, which has no option', async () => {
+    const ui = new AccountUi();
+    ui.extra = [
+      node('heading', 'Claude asked you 2 questions', 'heading'),
+      node('text', 'Which GitHub repo is the docs repository?', 'panel'),
+      node('answer', 'owner/repo, e.g. gleanwork/docs', 'entry'),
+      node('skip', 'Skip'),
+    ];
+    expect(await run('answer', ui)).toMatchObject({
+      answered: 'skip',
+      action_count: 1,
+    });
+    expect(ui.actions).toEqual(['Skip']);
   });
 
   it('acts on nothing while the card shows no option yet', async () => {

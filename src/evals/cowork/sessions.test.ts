@@ -139,6 +139,29 @@ it('binds only the exact session when told to, waiting past others for it', asyn
   expect(bound.candidate.metadataPath).toBe(await own);
   expect(bound.binding).toEqual({ kind: 'exact-initial-prompt' });
 });
+it('binds the session Claude stored without the prompt surrounding whitespace, even when told to bind only the exact one', async () => {
+  const f = await fixture();
+  const options = {
+    dataDir: f.root,
+    snapshot: new Map(),
+    startedAtMs: f.startedAtMs,
+    exactPrompt: f.prompt,
+    exactPromptOnly: true,
+    timeoutMs: 3000,
+  };
+  await f.session('sibling', 'another shard prompt');
+  // Claude kept the prompt without its leading and trailing spaces.
+  const own = await f.session('own', f.prompt.trim());
+  const bound = await waitForClaudeSession(options);
+  expect(bound.candidate.metadataPath).toBe(own);
+  expect(bound.binding).toEqual({ kind: 'exact-initial-prompt' });
+  // Inner whitespace is the prompt's own: a session that changed it is not.
+  const g = await fixture();
+  await g.session('inner', f.prompt.replace('\n', ' '));
+  expect(
+    await findMatchingClaudeSessions({ ...options, dataDir: g.root })
+  ).toEqual([]);
+});
 it('prefers an exact session, and fails two new sessions without one as ambiguous', async () => {
   const f = await fixture();
   const options = {

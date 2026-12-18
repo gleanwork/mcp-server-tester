@@ -483,7 +483,8 @@ A task MST began but never bound (its submit failed, or the worker lost its
 session ID) is resolved from claude.ai, by the run, `restore` and recovery
 alike, once a minute has passed since it began. If no session started since,
 nothing was sent, and MST releases it. If exactly one did and its first prompt
-matches the SHA-256 of the task's prompt that the journal records, it is the
+matches the SHA-256 of the task's prompt that the journal records (the
+prompt as Claude stores it, without its leading and trailing whitespace), it is the
 task, and MST proves it finished as for any bound task. Anything else keeps the
 journal.
 
@@ -888,9 +889,13 @@ A task can ask a clarifying question (`AskUserQuestion`). By default
 (`coworkSetup.clarifyingQuestions: "first-option"`), HITL answers it the way ACE
 does: with its first option, whatever that option says. Linux Cowork, first-party
 and managed third-party alike, finds the open card under Claude's `Claude asked
-you a question` heading and presses the first option control there (not the
+you a question` heading (`Claude asked you 2 questions` over a card of several,
+one page each) and presses the first option control there (not the
 card's `Skip`, `Next`, `Something else` or other navigation), scrolling it into
 view first when the card is scrolled, even when the run refuses write approvals.
+A free-text question has no option: its card shows a text entry of its own
+(not the choice card's `Something else`), and HITL presses the card's `Skip`, so
+the task goes on without an answer.
 A build without that heading reads the question's options from the
 bound task's transcript instead and click the first option of the question on
 screen (Claude Desktop shows one per page, marked `2 of 3`; without a marker, the
@@ -1097,6 +1102,13 @@ First-party Linux reset first ends an
 active task, proved by its terminal result: `Skip` on each open question page,
 then `Stop`, and, if the desktop cannot, from claude.ai through the source host.
 It opens a new-task link only when no Stop control is present.
+Claude fetches a pasted file link (a Google Drive file, say) as an attachment,
+starting about a second after the paste, and drops a Send press while the
+composer shows `Loading attachment`. A fetch that fails (`Couldn't attach this
+file`) keeps the prompt. So for a prompt with a link, first-party Linux waits
+until no attachment has loaded for 3 seconds before it presses Send. If an
+attachment is still loading after 60 seconds, MST clears its own prompt and
+fails the case with `attachment_not_loaded` without pressing Send.
 First-party Linux presses `Send message` (or `Start task`) once, then waits up
 to 20 seconds for Claude to take the prompt, which empties the composer. If
 every scan in that time shows the whole prompt and no Stop control, Claude
