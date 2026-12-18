@@ -779,8 +779,11 @@ in the folder, and leaves out hidden names and everything under them
 and the native log's bytes or why it wasn't kept.
 
 The two `outputs.json` files differ, so a judge that reads them handles both.
-A first-party Cowork task's is `{ root, files: [{ path, source, status, bytes }] }`:
-the output paths the task named, each with whether MST could save it. The
+A first-party Cowork task's is
+`{ root, files: [{ path, source, status, bytes }], deliverables }`: the
+output paths the task named, each with whether MST could save it, and the
+deliverables it made outside them (`deliverables` is left out when there are
+none). The
 `codex-cli`, `chatgpt` and `codex-app` clients' is
 `{ enumeration, reason, files: [{ path, change, bytes, sha256 }] }`: every
 file the agent created or changed, or why they're unknown.
