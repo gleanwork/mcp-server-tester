@@ -115,15 +115,19 @@ export function planCommands(
 
 /** What a command printed that the coordinator acts on. */
 export function readLine(line: string): {
-  collected?: true;
-  graded?: true;
+  /** The trial collected (`<variant> <case> #<n>`). */
+  collected?: string;
+  /** The verdict graded (`<what> <case>`). */
+  graded?: string;
   output?: string;
   partial?: true;
 } {
-  if (/^\[mst\] shard \d+\/\d+: .* collected$/.test(line))
-    return { collected: true };
-  if (/^\[mst\] grade shard \d+\/\d+: .* graded$/.test(line))
-    return { graded: true };
+  // The key leaves out the shard: a trial sent again to another machine is
+  // still the one trial.
+  const collected = /^\[mst\] shard \d+\/\d+: (.*) collected$/.exec(line);
+  if (collected) return { collected: collected[1]! };
+  const graded = /^\[mst\] grade shard \d+\/\d+: (.*) graded$/.exec(line);
+  if (graded) return { graded: graded[1]! };
   if (/trials? (?:is|are) missing: the run is partial/.test(line))
     return { partial: true };
   const output = /^Output: (.+)$/.exec(line);
@@ -182,6 +186,10 @@ export async function runPlan(
     graded: 0,
     lines: [],
   };
+  // A trial can be reported more than once: a ChatGPT batch saves a trial,
+  // then saves it again once it's measured. Each counts once.
+  const collected = new Set<string>();
+  const graded = new Set<string>();
   const save = async () => {
     status.updatedAt = now().toISOString();
     await writeStatus(deps.store, status).catch((error: unknown) =>
@@ -237,8 +245,14 @@ export async function runPlan(
       deps.log(line);
       status.lines = [...status.lines, line].slice(-STATUS_LINES);
       const read = readLine(line);
-      if (read.collected) status.collected += 1;
-      if (read.graded) status.graded += 1;
+      if (read.collected) {
+        collected.add(read.collected);
+        status.collected = collected.size;
+      }
+      if (read.graded) {
+        graded.add(read.graded);
+        status.graded = graded.size;
+      }
       if (read.partial) partial = true;
       if (read.output) output = read.output;
     }
