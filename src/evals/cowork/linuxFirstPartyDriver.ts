@@ -13,6 +13,7 @@ import {
   pastePieces,
 } from './linuxUi.js';
 import { questionAction, questionCard } from './linuxQuestionCard.js';
+import { walkThroughFiles } from './linuxWalkthrough.js';
 import {
   ATTACHMENT_LOADING,
   COMPOSER,
@@ -988,6 +989,9 @@ export async function runFirstPartyLinux(
         return await driver.stop();
       case 'diagnose':
         return await driver.diagnose(payload.dir);
+      case 'walkthrough':
+        // Shows the files the answer presents; never acts on the task.
+        return await walkThroughFiles(ui, options);
       default:
         throw new DriverFailure('invalid_operation');
     }

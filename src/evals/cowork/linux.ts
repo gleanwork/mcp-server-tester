@@ -140,10 +140,19 @@ function named<T extends { telemetry?: CoworkDriverTelemetry }>(
   return { ...receipt, telemetry: { ...receipt.telemetry, automation } };
 }
 interface Receipt {
-  status: 'ready' | 'submitted' | 'hitl_checked' | 'diagnosed' | 'failed';
+  status:
+    | 'ready'
+    | 'submitted'
+    | 'hitl_checked'
+    | 'diagnosed'
+    | 'walked'
+    | 'failed';
   action_count: number;
   duration_ms: number;
   errorCode?: string;
+  /** A walkthrough's files shown and page steps (ADR 0023). */
+  filesShown?: number;
+  pagesShown?: number;
   /** HITL's scan couldn't finish (too large, or out of time): it saw nothing. */
   scanIncomplete?: boolean;
   /** HITL denied the task's request for a folder of the user's computer. */
@@ -549,10 +558,19 @@ function receipt(stdout: string): Receipt | undefined {
     const parsed: unknown = JSON.parse(stdout);
     if (!parsed || typeof parsed !== 'object') return undefined;
     const r = parsed as Record<string, unknown>;
+    const count = (value: unknown) =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+        ? value
+        : undefined;
     if (
-      !['ready', 'submitted', 'hitl_checked', 'diagnosed', 'failed'].includes(
-        String(r.status)
-      ) ||
+      ![
+        'ready',
+        'submitted',
+        'hitl_checked',
+        'diagnosed',
+        'walked',
+        'failed',
+      ].includes(String(r.status)) ||
       typeof r.action_count !== 'number' ||
       !Number.isSafeInteger(r.action_count) ||
       r.action_count < 0 ||
@@ -576,6 +594,12 @@ function receipt(stdout: string): Receipt | undefined {
       r.answered === 'advance' ||
       r.answered === 'skip'
         ? { answered: true }
+        : {}),
+      ...(count(r.files_shown) !== undefined
+        ? { filesShown: count(r.files_shown) }
+        : {}),
+      ...(count(r.pages_shown) !== undefined
+        ? { pagesShown: count(r.pages_shown) }
         : {}),
     };
   } catch {
@@ -640,7 +664,8 @@ async function execute(
     | 'answer'
     | 'decline'
     | 'stop'
-    | 'diagnose',
+    | 'diagnose'
+    | 'walkthrough',
   payload: object,
   options: CoworkDriverOptions,
   driverMode: LinuxCoworkMode = 'third-party'
@@ -676,12 +701,16 @@ async function execute(
     remaining,
     mode === 'submit'
       ? SUBMIT_TIMEOUT_MS
-      : mode === 'diagnose'
-        ? 20_000
-        : mode === 'stop' || (mode === 'reset' && driverMode === 'third-party')
-          ? // Allow slow accessibility reads and time to verify navigation.
-            30_000
-          : 10_000
+      : // The caller's deadline is the walkthrough's own limit.
+        mode === 'walkthrough'
+        ? remaining
+        : mode === 'diagnose'
+          ? 20_000
+          : mode === 'stop' ||
+              (mode === 'reset' && driverMode === 'third-party')
+            ? // Allow slow accessibility reads and time to verify navigation.
+              30_000
+            : 10_000
   );
   // Reserve time for the bounded driver to return its final receipt.
   const driverTimeout = Math.max(
@@ -730,7 +759,9 @@ async function execute(
         ? 'submitted'
         : mode === 'diagnose'
           ? 'diagnosed'
-          : 'hitl_checked';
+          : mode === 'walkthrough'
+            ? 'walked'
+            : 'hitl_checked';
   if (
     result.failed ||
     record?.status !== expected ||
@@ -1066,6 +1097,23 @@ async function diagnoseLinux(
     `${JSON.stringify(await systemState(dataDir), null, 2)}\n`,
     { mode: 0o600 }
   );
+}
+
+/**
+ * After a recorded trial's answer is captured: show the files it presents,
+ * on the recording (ADR 0023). Bounded by the caller's deadline; only views.
+ */
+async function walkthroughLinux(
+  options: CoworkDriverOptions,
+  driverMode: LinuxCoworkMode
+): Promise<{ files: number; pages: number }> {
+  const result = await execute(
+    'walkthrough',
+    {},
+    { ...options, maxActions: options.maxActions ?? 64 },
+    driverMode
+  );
+  return { files: result.filesShown ?? 0, pages: result.pagesShown ?? 0 };
 }
 
 const coworkLinuxThirdParty: CoworkDesktop = {
@@ -1410,6 +1458,9 @@ const coworkLinuxThirdParty: CoworkDesktop = {
   async diagnose(options) {
     await diagnoseLinux(options, 'third-party');
   },
+  async walkthrough(options) {
+    return walkthroughLinux(options, 'third-party');
+  },
   reset: resetManagedCowork,
   async submit(query, options) {
     const started = Date.now();
@@ -1608,6 +1659,10 @@ export const coworkLinuxFirstParty: CoworkDesktop = {
   },
   async diagnose(options) {
     await diagnoseLinux(options, 'first-party');
+  },
+  async walkthrough(options) {
+    await checkAccountRuntime(options.env ?? process.env);
+    return walkthroughLinux(options, 'first-party');
   },
   dataDirectory: () => {
     const profile = process.env.MST_COWORK_ACCOUNT_PROFILE;

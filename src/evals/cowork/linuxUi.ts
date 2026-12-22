@@ -139,16 +139,26 @@ export type LinuxDriverOperation =
   | 'answer'
   | 'decline'
   | 'stop'
-  | 'diagnose';
+  | 'diagnose'
+  | 'walkthrough';
 
 export interface LinuxDriverReceipt {
-  status: 'ready' | 'submitted' | 'hitl_checked' | 'diagnosed' | 'failed';
+  status:
+    | 'ready'
+    | 'submitted'
+    | 'hitl_checked'
+    | 'diagnosed'
+    | 'walked'
+    | 'failed';
   action_count: number;
   duration_ms: number;
   error?: string;
   scan?: 'incomplete';
   denied?: 'folder_request' | 'approval';
   answered?: 'option' | 'advance' | 'skip';
+  /** A walkthrough's files whose viewer opened, and its page steps through them. */
+  files_shown?: number;
+  pages_shown?: number;
 }
 
 export interface LinuxDriverPayload {

@@ -521,6 +521,10 @@ program
   )
   .option('--trials <n>', 'Trials per case, instead of the config or case')
   .option(
+    '--record <mode>',
+    'Keep a recording of each trial, as the config\'s "record" does: "screen" records a Linux desktop client\'s screen (needs "redactStoredResponses": false)'
+  )
+  .option(
     '--output-dir <dir>',
     "The eval's directory: each run goes in <dir>/runs/<run-id>/"
   )

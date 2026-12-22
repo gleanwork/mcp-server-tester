@@ -1237,6 +1237,9 @@ export function coworkClaudeAi(
     ...(process.platform === 'linux' && base.diagnose
       ? { diagnose: base.diagnose.bind(base) }
       : {}),
+    // Shows the answer's files in Claude's window, which the account mode
+    // leaves to the desktop it wraps (ADR 0023).
+    ...(base.walkthrough ? { walkthrough: base.walkthrough.bind(base) } : {}),
     async prepare(options) {
       const { env } = options;
       if (process.platform === 'linux') {

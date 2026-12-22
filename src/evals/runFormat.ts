@@ -22,6 +22,7 @@ import type { ShardRecord } from './runners/shardedCollect.js';
 import type { ListedServerTools } from './toolSurface.js';
 import { storedClientName, storedClientSetup } from './clientNames.js';
 import { TranscriptSchema } from './transcriptFormat.js';
+import { RECORD_MODES, type RecordMode } from './recordModes.js';
 import {
   BaselineRecordSchema,
   CaseResultSchema,
@@ -233,6 +234,12 @@ const RunRecordSchema = z.looseObject({
   partial: z.boolean(),
   selection: z.looseObject({}).optional(),
   redactStoredResponses: z.boolean(),
+  /**
+   * What the run recorded of each trial (`mst run --record`, the eval
+   * config's `record`; ADR 0023), so a resume records the trials it collects
+   * again the same way. Absent: none.
+   */
+  record: z.enum(RECORD_MODES).optional(),
   /**
    * The run's dry-run proxies answered writes with a success reply
    * (`simulateWrites`). Absent: with a planned-write result.
@@ -771,6 +778,8 @@ export interface RunFacts {
   /** Which key hashed the run's client options. */
   optionKey?: string;
   redactStoredResponses: boolean;
+  /** What the run recorded of each trial (ADR 0023). */
+  record?: RecordMode;
   /** The run's dry-run proxies answered writes with a success reply. */
   simulateWrites?: true;
   /** Where the trials were collected (`--runner`). Default: `local`. */
@@ -1007,6 +1016,7 @@ export async function writeRun(
     partial: summary.partial ?? false,
     ...(summary.selection ? { selection: summary.selection } : {}),
     redactStoredResponses: facts.redactStoredResponses,
+    ...(facts.record ? { record: facts.record } : {}),
     ...(facts.simulateWrites ? { simulateWrites: true } : {}),
     ...(facts.gradedFrom ? { gradedFrom: facts.gradedFrom } : {}),
     ...(facts.optimization ? { optimization: facts.optimization } : {}),

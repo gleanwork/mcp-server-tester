@@ -41,6 +41,8 @@ For each shard, MST:
 
 Each session's evidence (the app's log, its runtime config, and a screenshot of a failed setup) is in `/run/mst/evidence/session-*` in the container. Keep a failed shard's container with `--runner-option keep=failed` to read it; it's on a tmpfs, so read it with `docker exec`, not `docker cp`.
 
+To see what the app did in every trial, record the screen: `"record": "screen"` in the eval config, or `mst run --record screen`. Each trial keeps a video of its turn in its artifacts' `mst-recording/`, and the run's report plays it ([Recording the screen](./evaluation-framework.md#recording-the-screen)). The image has `ffmpeg` for it.
+
 ## Grading, other machines and detached runs
 
 The eval's client picks the image everywhere the docker runner runs, after the eval config's `extends`: a shared config can make an eval a ChatGPT or Codex app eval. Both clients use the same image.

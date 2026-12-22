@@ -66,6 +66,32 @@ export const QUESTION_OTHER_ENTRY = /^Something else$/i;
 export const QUESTION_NAVIGATION =
   /^(?:Skip|Back|Previous(?: question)?|Next(?: question)?|Submit(?: answers?)?|Send|Continue|Something else|Dismiss|Close|Minimize|Maximize|Restore|Expand|Collapse)$/i;
 
+/**
+ * The panel of a session's messages, where a file the answer presents has its
+ * card (Desktop 19).
+ */
+export const CHAT_MESSAGES = 'Chat messages';
+/**
+ * A presented file's card in Claude's message: "View <the file's title>"
+ * (Desktop 19). Pressing it opens the file in the side panel's viewer.
+ */
+export const FILE_CARD = /^View \S.*$/;
+/**
+ * The file viewer's own controls, inside the landmark that holds the viewer
+ * beside the chat (Desktop 19). The landmark is named "Side panel" in 3P and
+ * after the file ("Mst summary · MD") signed in to claude.ai, so MST finds
+ * the viewer by its controls.
+ */
+export const VIEWER_CONTROLS = 'Side panel controls';
+/** The file viewer's control that widens it over the chat (Desktop 19). */
+export const EXPAND_VIEWER = 'Expand';
+/**
+ * What an expanded viewer shows to narrow it again and bring the chat back:
+ * "Show chat" (Desktop 19). A walkthrough that finds none stops after the
+ * file it expanded.
+ */
+export const COLLAPSE_VIEWER: readonly string[] = ['Show chat'];
+
 export interface ControlFilter {
   /** Only enabled controls (default true). */
   enabled?: boolean;

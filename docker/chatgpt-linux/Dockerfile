@@ -42,6 +42,13 @@ RUN set -e; \
   test -x /usr/lib/chatgpt/resources/codex; \
   dpkg-query -W -f='ChatGPT ${Version}\n' chatgpt
 
+# ffmpeg records the trials' screen when a run asks (`run.record`, ADR 0023).
+# A layer of its own, so adding it rebuilds nothing above.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/* \
+  && ffmpeg -hide_banner -h demuxer=x11grab >/dev/null
+
 # MST itself: the published package, or the tarball `mst runner setup docker`
 # packs from a source checkout (in ./mst-package).
 COPY mst-package/ /tmp/mst-package/

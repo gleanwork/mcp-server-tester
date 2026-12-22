@@ -618,6 +618,16 @@ async function desktopAdapter(
           },
         }
       : {}),
+    // Linux runs Claude on the X display of the session's environment.
+    ...(linux ? { display: () => env.DISPLAY } : {}),
+    // Shows the answer's files on that display's recording (ADR 0023).
+    ...(linux && platform.walkthrough
+      ? {
+          async walkthrough(_session: CoworkSession, deadlineAt: number) {
+            return platform.walkthrough!({ deadlineAt, env });
+          },
+        }
+      : {}),
     async dispose(session) {
       if (session) await session.dispose();
       else await platform.dispose?.();
@@ -1352,6 +1362,8 @@ export function createCoworkClient(platform?: CoworkDesktop): ClientDefinition {
       ],
     },
     evidence: 'structured',
+    // On Linux: Claude's X display (ADR 0023).
+    recordsScreen: true,
     // Cowork sets up its MCP servers once per batch, so a tool variant goes
     // through one proxy endpoint for the whole batch.
     serversPerBatch: true,

@@ -887,6 +887,68 @@ describe('eval review regressions', () => {
     }
   );
 
+  describe('recording trials (ADR 0023)', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('refuses to record a run that redacts its responses', async () => {
+      const f = await fixture([scenario]);
+      await expect(
+        runEvalConfig({
+          configPath: f.configPath,
+          rootDir: f.dir,
+          record: 'screen',
+        })
+      ).rejects.toThrow('"redactStoredResponses": false');
+      expect(f.run).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the config', { run: { record: 'screen' } }, {}],
+      ['--record', {}, { record: 'screen' as const }],
+    ])(
+      'gives the clients `record` from %s, and warns about a client that cannot',
+      async (_from, extra, options) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const f = await fixture([scenario], {
+          redactStoredResponses: false,
+          ...extra,
+        });
+        await runEvalConfig({
+          configPath: f.configPath,
+          rootDir: f.dir,
+          ...options,
+        });
+        expect(f.run.mock.calls[0]?.[0].evalConfig.record).toBe('screen');
+        expect(warn.mock.calls.flat().join('\n')).toContain(
+          `runs client "${f.type}", which can't record its screen`
+        );
+      }
+    );
+
+    it('warns that a client that can record records nothing on macOS', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+      const recorder = addClient(`recording-client-${sequence++}`, {
+        schema: z.object({ type: z.string() }).passthrough(),
+        evidence: 'structured',
+        recordsScreen: true,
+        run: async () => ({ finalText: 'ok', events: [] }),
+      });
+      const f = await fixture([scenario], {
+        redactStoredResponses: false,
+        record: 'screen',
+      });
+      await fs.writeFile(
+        f.configPath,
+        JSON.stringify({ ...f.evalConfig, client: recorder })
+      );
+      await runEvalConfig({ configPath: f.configPath, rootDir: f.dir });
+      const warned = warn.mock.calls.flat().join('\n');
+      expect(warned).toContain('runs on macOS, where MST records no screen');
+      expect(warned).not.toContain("can't record its screen");
+    });
+  });
+
   it('keeps each run in the store as its own run directory', async () => {
     const f = await fixture([scenario]);
     const storeDir = path.join(f.dir, 'store');

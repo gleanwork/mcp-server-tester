@@ -910,6 +910,20 @@ export interface RunReportTrial {
   writes?: RunReportWrites;
   scores: RunReportScore[];
   tokens?: number;
+  /** The trial's screen recording (ADR 0023), when the run kept one. */
+  recording?: RunReportRecording;
+}
+
+/** A trial's screen recording, as the run's `recording.json` describes it. */
+export interface RunReportRecording {
+  /** `unavailable`: MST couldn't record; `reason` says why. */
+  status: 'recorded' | 'truncated' | 'unavailable';
+  reason?: string;
+  /** The video, from the report's page; absent when unavailable. */
+  src?: string;
+  durationMs?: number;
+  /** Where each part of the trial starts, in ms. */
+  segments?: Array<{ name: string; startMs: number }>;
 }
 
 /** A pairwise judge's preference for one case. */

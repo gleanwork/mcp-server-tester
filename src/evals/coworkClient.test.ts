@@ -474,6 +474,29 @@ describe('Cowork sessions', () => {
     }
   );
 
+  it("gives Linux sessions' X display for a recording, and macOS ones none", async () => {
+    vi.stubEnv('DISPLAY', ':77');
+    try {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+      const linux = await client().open!(
+        { config: clientConfig, input: { servers: [server] } },
+        readOnlyContext
+      );
+      expect(linux.display).toBe(':77');
+      await linux.close();
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+      const macos = await client().open!(
+        { config: clientConfig, input: { servers: [server] } },
+        readOnlyContext
+      );
+      expect(macos.display).toBeUndefined();
+      await macos.close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(COWORK_CLIENT.recordsScreen).toBe(true);
+  });
+
   it('does not use a permission name or evidence from a different task', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     mocks.setup.mockResolvedValue({

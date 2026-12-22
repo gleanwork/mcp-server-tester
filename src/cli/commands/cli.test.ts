@@ -265,6 +265,33 @@ describe('mst CLI', () => {
       expect(result.stderr).toContain(`${old} is now ${replacement}`);
     });
 
+    it('--record takes only a mode it knows, and not with --resume', async () => {
+      const unknown = await runBin(
+        'run',
+        '--config',
+        'x.json',
+        '--record',
+        'video'
+      );
+      expect(unknown.exitCode).toBe(1);
+      expect(unknown.stderr).toContain(
+        'mst: --record must be "screen", got "video"'
+      );
+      const resumed = await runBin(
+        'run',
+        '--config',
+        'x.json',
+        '--resume',
+        '7f3c2a',
+        '--record',
+        'screen'
+      );
+      expect(resumed.exitCode).toBe(1);
+      expect(resumed.stderr).toContain(
+        "mst: --resume completes a run as it was started, so it can't take --record."
+      );
+    });
+
     it('--resume refuses flags that would change the run', async () => {
       const result = await runBin(
         'run',

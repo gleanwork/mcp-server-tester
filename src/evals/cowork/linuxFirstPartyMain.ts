@@ -18,6 +18,7 @@ const operation = z.enum([
   'decline',
   'stop',
   'diagnose',
+  'walkthrough',
 ]);
 const payloadSchema = z
   .object({
@@ -72,7 +73,7 @@ async function main(): Promise<void> {
     });
     if (values.help) {
       process.stdout.write(
-        'Linux first-party Cowork: --mode <probe|reset|submit|hitl|answer|stop|diagnose> --timeout-ms <ms> --max-actions <count>\n'
+        'Linux first-party Cowork: --mode <probe|reset|submit|hitl|answer|stop|diagnose|walkthrough> --timeout-ms <ms> --max-actions <count>\n'
       );
       return;
     }

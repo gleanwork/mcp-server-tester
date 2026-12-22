@@ -365,6 +365,12 @@ export interface ClientArtifacts {
    * `mst-diagnosis/`, and removed either way.
    */
   diagnosis?: string;
+  /**
+   * An absolute path: a temporary directory of the trial's screen recording
+   * (ADR 0023), which MST makes. Copied whole into `mst-recording/`, under
+   * its own limits, and removed either way. Clients don't set it.
+   */
+  recording?: string;
 }
 
 /**
@@ -480,8 +486,31 @@ export interface ClientSession {
   reset(): Promise<void>;
   /** Read-only failure evidence, captured before reset changes the app. */
   diagnose?(): Promise<ClientArtifacts | undefined>;
+  /**
+   * The X display the session's trials run on, such as `:99`, on this
+   * machine: a run that records the screen (`run.record`, ADR 0023)
+   * records it while each trial runs. Without one, a recorded run keeps an
+   * unavailable recording for each trial.
+   */
+  readonly display?: string;
+  /**
+   * After a recorded trial's answer and files are captured, shows on the
+   * screen what the trial made (Cowork opens each file its answer
+   * presents), so the recording has it (ADR 0023). Only views, within
+   * `deadlineAt`; it can't change what is graded. MST calls it only for a
+   * trial that ended without an error, while the screen is recorded.
+   */
+  walkthrough?(deadlineAt: number): Promise<ClientWalkthrough>;
   /** Releases the app; failed cleanup retains its lease for inspection. */
   close(): Promise<void>;
+}
+
+/** What a session's walkthrough showed (`ClientSession.walkthrough`). */
+interface ClientWalkthrough {
+  /** Files it opened. */
+  files: number;
+  /** Page steps through them. */
+  pages: number;
 }
 
 /** An operating system a client's trials can run on. */
@@ -558,6 +587,12 @@ export interface ClientDefinition {
    * Without it, a client gets the desktop.
    */
   readonly headless?: boolean;
+  /**
+   * The client's sessions can give the display their trials run on
+   * (`ClientSession.display`), on some OS: a run that records the screen
+   * warns about a variant whose client can't.
+   */
+  readonly recordsScreen?: boolean;
   /**
    * Prepares this machine for the client, once (`mst clients setup <client>`):
    * for example, creates an app profile. Runs no eval. Says what it did, and

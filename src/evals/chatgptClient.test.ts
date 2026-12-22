@@ -175,6 +175,25 @@ describe('ChatGPT and Codex app sessions', () => {
     }
   );
 
+  it("gives a Linux app's X display for a recording, and a macOS app none", async () => {
+    const linux = await CHATGPT_LINUX_CLIENT.open!(
+      {
+        config: { ...config, env: linuxEnvironment(home.value) },
+        input: { servers: [] },
+      },
+      context
+    );
+    expect(linux.display).toBe(':1');
+    await linux.close();
+    const macos = await CHATGPT_CLIENT.open!(
+      { config, input: { servers: [] } },
+      context
+    );
+    expect(macos.display).toBeUndefined();
+    await macos.close();
+    expect(CHATGPT_CLIENT.recordsScreen).toBe(true);
+  });
+
   it('copies the attributed native trace into the client artifact channel, including a failed bound turn', async () => {
     lifecycle.traceRoot = join(home.value, 'native-traces');
     const dir = join(lifecycle.traceRoot, 'native-bundle');

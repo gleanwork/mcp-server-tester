@@ -226,6 +226,55 @@ describe('copyArtifacts', () => {
     await expect(fs.stat(tooBig)).rejects.toThrow();
   });
 
+  it('copies a recording under its own limits, and removes it either way', async () => {
+    const own = await tree({ 'audit.jsonl': '{}' });
+    const recording = await tree({
+      'screen.mp4': 'x'.repeat(10),
+      'recording.json': '{}',
+    });
+    const target = path.join(await tree({}), 'copy');
+    // Over the trial's file limit, under the recording's.
+    await copyArtifacts(
+      { dir: own, include: ['audit.jsonl'], recording },
+      target,
+      { ...ARTIFACT_LIMITS, fileBytes: 5 }
+    );
+    expect(await listed(target)).toEqual([
+      'audit.jsonl',
+      'mst-recording/recording.json',
+      'mst-recording/screen.mp4',
+    ]);
+    await expect(fs.stat(recording)).rejects.toThrow();
+
+    // A stored copy keeps its recording, under the recording's limits too.
+    const again = path.join(await tree({}), 'again');
+    await copyArtifacts({ dir: target, include: ['**'] }, again, {
+      ...ARTIFACT_LIMITS,
+      fileBytes: 5,
+    });
+    expect(await listed(again)).toEqual(await listed(target));
+    // Only a stored copy's: a client's include doesn't reach it.
+    const client = path.join(await tree({}), 'client');
+    await copyArtifacts(
+      { dir: target, include: ['audit.jsonl', 'mst-recording'] },
+      client
+    );
+    expect(await listed(client)).toEqual(['audit.jsonl']);
+  });
+
+  it('loses only the recording when it breaks its limits', async () => {
+    const own = await tree({ 'audit.jsonl': '{}' });
+    // A recording is one flat directory.
+    const recording = await tree({ 'nested/screen.mp4': 'x' });
+    const target = path.join(await tree({}), 'copy');
+    await copyArtifacts(
+      { dir: own, include: ['audit.jsonl'], recording },
+      target
+    );
+    expect(await listed(target)).toEqual(['audit.jsonl']);
+    await expect(fs.stat(recording)).rejects.toThrow();
+  });
+
   it('defaults to the limits of the native audit', () => {
     expect(ARTIFACT_LIMITS).toEqual({
       fileBytes: 16 * 1024 * 1024,

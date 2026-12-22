@@ -198,6 +198,15 @@ export default {
                 },
                 continuation: 'continue',
               };
+            // What the trial was told to record (ADR 0023).
+            if (trial.input.prompt.startsWith('record-'))
+              return {
+                result: {
+                  finalText: `record ${context.evalConfig.record ?? 'none'} then`,
+                  events: [],
+                },
+                continuation: 'continue',
+              };
             return {
               result: await probe(
                 { ...options.input, ...trial.input },

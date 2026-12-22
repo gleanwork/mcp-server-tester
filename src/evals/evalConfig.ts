@@ -8,6 +8,7 @@ import {
 import { checkReferenceKind } from '../plugins/extensions.js';
 import { parseExtensionReference } from '../plugins/plugin.js';
 import { removedKeys, renamedKeys } from './renamedKeys.js';
+import { RECORD_MODES, type RecordMode } from './recordModes.js';
 import { clientFieldSchemas, type ClientFields } from './clientFields.js';
 import { MCPConfigSchema, type MCPConfig } from '../config/mcpConfig.js';
 import type { DeclaredWriteMode } from '../types/index.js';
@@ -247,6 +248,8 @@ export interface EvalConfig {
   maxTokens?: number;
   /** Default share of a client case's trials that must pass (cases may set their own). */
   passThreshold?: number;
+  /** What to record of each trial (ADR 0023); `run.record` before validation. */
+  record?: RecordMode;
   [key: string]: unknown;
 }
 
@@ -616,6 +619,12 @@ export const EvalConfigSchema = z
     maxTokens: z.number().optional(),
     passThreshold: z.number().min(0).max(1).optional(),
     filterTags: z.array(z.string().min(1)).optional(),
+    /**
+     * Keep a recording of each trial's screen, on the clients that can
+     * (ADR 0023): `"screen"`. Off by default. Needs
+     * `"redactStoredResponses": false`.
+     */
+    record: z.enum(RECORD_MODES).optional(),
     /** The same controls, grouped: `run.trials`, `run.passThreshold`, ... */
     run: z
       .object({
@@ -624,6 +633,7 @@ export const EvalConfigSchema = z
         concurrency: z.number().int().positive().optional(),
         filterTags: z.array(z.string().min(1)).optional(),
         passThreshold: z.number().min(0).max(1).optional(),
+        record: z.enum(RECORD_MODES).optional(),
         ...renamedKeys({
           iterations: 'trials',
           accuracyThreshold: 'passThreshold',
@@ -715,6 +725,7 @@ const PluginConfigSchema = EvalConfigSchema.pick({
   concurrency: true,
   trials: true,
   maxCases: true,
+  record: true,
   timeout: true,
   maxToolCalls: true,
   tools: true,

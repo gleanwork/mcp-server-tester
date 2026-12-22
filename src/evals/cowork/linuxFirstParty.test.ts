@@ -143,9 +143,14 @@ beforeEach(() => {
                   ? 'hitl_checked'
                   : mode === 'diagnose'
                     ? 'diagnosed'
-                    : 'ready',
+                    : mode === 'walkthrough'
+                      ? 'walked'
+                      : 'ready',
             action_count: mode === 'probe' ? 0 : 1,
             duration_ms: 1,
+            ...(mode === 'walkthrough'
+              ? { files_shown: 2, pages_shown: 3 }
+              : {}),
           })
         );
       },
@@ -431,6 +436,19 @@ describe('plugin-staged first-party Linux desktop', () => {
     );
     expect(options.env.MST_COWORK_ACCOUNT_OWNER).toBe(owner);
     expect(options.env).not.toHaveProperty('MST_COWORK_CLOUD_CONTROL_SOCKET');
+  });
+
+  it("walks through the answer's files with the account's own driver", async () => {
+    expect(
+      await coworkLinuxFirstParty.walkthrough!({
+        deadlineAt: Date.now() + 90_000,
+        env,
+      })
+    ).toEqual({ files: 2, pages: 3 });
+    const args = runtime.exec.mock.calls.at(-1)![1] as string[];
+    expect(args[0]).toMatch(/\/cowork\/linuxFirstParty\.js$/);
+    expect(args[args.indexOf('--mode') + 1]).toBe('walkthrough');
+    expect(args[args.indexOf('--max-actions') + 1]).toBe('64');
   });
 
   it('routes account HITL to its own helper without a payload mode flag', async () => {

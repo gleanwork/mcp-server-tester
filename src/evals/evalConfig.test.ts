@@ -449,6 +449,15 @@ describe('strict eval configs', () => {
     expect(load({ passThreshold: 0.8 }).passThreshold).toBe(0.8);
     expect(() => load({ run: { passThreshold: 2 } })).toThrow();
   });
+
+  it('accepts a recording mode, top-level or in run, and no other', () => {
+    expect(load({ record: 'screen' }).record).toBe('screen');
+    expect(load({ run: { record: 'screen' } }).run).toEqual({
+      record: 'screen',
+    });
+    expect(() => load({ record: 'video' })).toThrow();
+    expect(() => load({ run: { record: true } })).toThrow();
+  });
 });
 
 describe('the editor schema', () => {
