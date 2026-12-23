@@ -136,6 +136,69 @@ describe('question card', () => {
     ).toEqual(['advance', 'Submit']);
   });
 
+  it('moves a checked multi-select question on with its own Next, never its pager', () => {
+    // As Claude Desktop 19 showed question 2 of 3 on 2026-12-21: the pager's
+    // Next question sits above the card's own Next.
+    const card = (selected: boolean, own: string) =>
+      pickUnder(
+        'Claude asked you 3 questions',
+        {
+          name: 'Which Acme teams should the summary cover? Choose one or more of 4 options. Question 2 of 3',
+          role: 'panel',
+        },
+        { name: 'Previous question', role: 'button' },
+        { name: '2 of 3', role: 'static' },
+        { name: 'Next question', role: 'button' },
+        { name: 'Billing Invoices and refunds', role: 'check box', selected },
+        { name: 'Support Tickets and escalations', role: 'check box' },
+        { name: 'Something else', role: 'entry' },
+        { name: 'Skip', role: 'button' },
+        { name: own, role: 'button' }
+      );
+    expect(card(false, 'Next')).toEqual([
+      'option',
+      'Billing Invoices and refunds',
+    ]);
+    expect(card(true, 'Next')).toEqual(['advance', 'Next']);
+    expect(card(true, 'Submit')).toEqual(['advance', 'Submit']);
+    // The pager alone still moves it on.
+    expect(
+      pick(
+        { name: 'One', role: 'check box', selected: true },
+        { name: 'Next question', role: 'button' }
+      )
+    ).toEqual(['advance', 'Next question']);
+    // Two ways on besides the pager: neither is pressed.
+    expect(
+      pick(
+        { name: 'One', role: 'check box', selected: true },
+        { name: 'Next question', role: 'button' },
+        { name: 'Submit', role: 'button' },
+        { name: 'Next', role: 'button' }
+      )
+    ).toBeUndefined();
+  });
+
+  it('skips a checked question it can’t move on, rather than hold the trial', () => {
+    // Two ways on: the card's Skip instead of either.
+    expect(
+      pick(
+        { name: 'One', role: 'check box', selected: true },
+        { name: 'Submit', role: 'button' },
+        { name: 'Next', role: 'button' },
+        { name: 'Skip', role: 'button' }
+      )
+    ).toEqual(['skip', 'Skip']);
+    // No enabled way on.
+    expect(
+      pick(
+        { name: 'One', role: 'check box', selected: true },
+        { name: 'Next', role: 'button', enabled: false },
+        { name: 'Skip', role: 'button', showing: false }
+      )
+    ).toEqual(['reveal', 'Skip']);
+  });
+
   it('reads the card of several questions under its heading', () => {
     // As Claude Desktop 19 showed a two-question card on 2026-12-16.
     const page = [

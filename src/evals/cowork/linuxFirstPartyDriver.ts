@@ -704,7 +704,8 @@ class FirstPartyDriver {
    * one control per call. A card shows under Claude's question heading; its
    * first option is the first option control there, in tree order. One off
    * screen is scrolled into view first; a checked one (multi-select) is
-   * followed by the card's one Submit/Next. Acts on nothing when no card or
+   * followed by the card's own Submit/Next, or its Skip when it has no one
+   * way on. Acts on nothing when no card or
    * option shows yet, and the caller looks again.
    */
   async answer(

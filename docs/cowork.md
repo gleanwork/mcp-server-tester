@@ -908,6 +908,10 @@ you a question` heading (`Claude asked you 2 questions` over a card of several,
 one page each) and presses the first option control there (not the
 card's `Skip`, `Next`, `Something else` or other navigation), scrolling it into
 view first when the card is scrolled, even when the run refuses write approvals.
+Once a multi-select question's first option is checked, HITL presses the card's
+own `Next` or `Submit`, not the `Next question` of the pager over a card of
+several questions, or the card's `Skip` when it has no one way on, so the
+question never holds the case.
 A free-text question has no option: its card shows a text entry of its own
 (not the choice card's `Something else`), and HITL presses the card's `Skip`, so
 the task goes on without an answer.
