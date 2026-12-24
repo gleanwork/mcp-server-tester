@@ -113,6 +113,15 @@ export interface CoworkDesktop {
     dataDir: string;
     env: Record<string, string | undefined>;
   }): Promise<void>;
+  /**
+   * After a recorded trial's answer and files are captured (ADR 0023): open
+   * each file the answer presents and page through it, so the recording
+   * shows it. Only views, within `deadlineAt`; never types, sends or answers.
+   * Resolves to what it showed. Optional.
+   */
+  walkthrough?(
+    options: CoworkDriverOptions
+  ): Promise<{ files: number; pages: number }>;
   submit(
     query: string,
     options: CoworkDriverOptions

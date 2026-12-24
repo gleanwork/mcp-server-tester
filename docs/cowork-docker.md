@@ -143,6 +143,8 @@ A case that fails and leaves the desktop in an unknown state (a task that didn't
 
 They can hold what the case's session would have: keep them like any run's results. Capturing them takes no action on the app. A case that kept a session of its own (a task past its deadline, or one that found Cowork's VM down) keeps the diagnosis beside it, in the session copy's `mst-diagnosis/`. Judges don't see `mst-diagnosis/`: it's evidence of the run, not the task's output.
 
+To see what the desktop did in every case, not only the ones that failed, record the screen: `"record": "screen"` in the eval config, or `mst run --record screen`. Each trial keeps a video of its turn in its artifacts' `mst-recording/`, ending with a walkthrough of the files the answer presents (each opened in Claude's file viewer and paged through, for up to 90 s), and the run's report plays it ([Recording the screen](./evaluation-framework.md#recording-the-screen)). The image has `ffmpeg` for it.
+
 To look further, keep the container and look inside:
 
 ```bash

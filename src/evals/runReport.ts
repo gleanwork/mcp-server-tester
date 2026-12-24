@@ -16,6 +16,7 @@ import type {
   RunReportEvidence,
   RunReportJudgeCalibration,
   RunReportPreference,
+  RunReportRecording,
   RunReportRunner,
   RunReportScore,
   RunReportTrial,
@@ -37,8 +38,14 @@ import type {
 import { RUN_FORMAT } from './resultFormat.js';
 import { isInfrastructure } from './trialEnding.js';
 import {
+  RECORDING_DIR,
+  RECORDING_FILE,
+  RECORDING_INFO,
+} from './allArtifacts.js';
+import {
   labelQuestion,
   readRunDirectory,
+  trialArtifactsPath,
   type CalibrationRecord,
   type RunRecord,
   type StoredRun,
@@ -166,6 +173,57 @@ function trialDetail(trial: Trial, redacted: boolean): RunReportTrial {
     (usage.inputTokens !== undefined || usage.outputTokens !== undefined)
       ? {
           tokens: totalTokens(usage),
+        }
+      : {}),
+  };
+}
+
+const RECORDING_STATUSES = new Set(['recorded', 'truncated', 'unavailable']);
+
+/**
+ * The trial's screen recording (ADR 0023), from its `recording.json` in the
+ * run's copy of its artifacts (`artifacts`, from the run's directory). Its
+ * video's path is from the report's page, `<run>/report/index.html`.
+ */
+function trialRecording(
+  directory: string,
+  artifacts: string
+): RunReportRecording | undefined {
+  const dir = path.join(artifacts, RECORDING_DIR);
+  let info: Record<string, unknown>;
+  try {
+    info = JSON.parse(
+      readFileSync(path.join(directory, dir, RECORDING_INFO), 'utf8')
+    ) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (typeof info.status !== 'string' || !RECORDING_STATUSES.has(info.status))
+    return undefined;
+  const status = info.status as RunReportRecording['status'];
+  const segments = Array.isArray(info.segments)
+    ? info.segments.filter(
+        (segment): segment is { name: string; startMs: number } =>
+          typeof (segment as { name?: unknown })?.name === 'string' &&
+          typeof (segment as { startMs?: unknown })?.startMs === 'number'
+      )
+    : [];
+  return {
+    status,
+    ...(typeof info.reason === 'string' ? { reason: clip(info.reason) } : {}),
+    ...(status !== 'unavailable' && info.file === RECORDING_FILE
+      ? {
+          src: ['..', ...dir.split(path.sep), RECORDING_FILE]
+            .map((part) => (part === '..' ? part : encodeURIComponent(part)))
+            .join('/'),
+        }
+      : {}),
+    ...(typeof info.durationMs === 'number'
+      ? { durationMs: info.durationMs }
+      : {}),
+    ...(segments.length
+      ? {
+          segments: segments.map(({ name, startMs }) => ({ name, startMs })),
         }
       : {}),
   };
@@ -484,9 +542,14 @@ export function buildRunReport(
     const record = recordOf(variant.name);
     const byCase: Record<string, RunReportTrial[]> = {};
     for (const result of variant.result?.caseResults ?? [])
-      byCase[result.id] = trialsOf(result).map((trial) =>
-        trialDetail(trial, run.redactStoredResponses)
-      );
+      byCase[result.id] = trialsOf(result).map((trial, index) => {
+        const detail = trialDetail(trial, run.redactStoredResponses);
+        const recording = trialRecording(
+          stored.directory,
+          trialArtifactsPath(result.variant ?? variant.name, result.id, index)
+        );
+        return recording ? { ...detail, recording } : detail;
+      });
     trials[id] = byCase;
     // Infrastructure failures say nothing about the variant.
     const details = Object.values(byCase)

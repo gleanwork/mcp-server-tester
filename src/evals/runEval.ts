@@ -130,6 +130,7 @@ import {
   resolveWriteModes,
   type WriteMode,
 } from './writeModes.js';
+import type { RecordMode } from './recordModes.js';
 import { mixedWriteComparisonSkipReason } from './mixedWriteComparison.js';
 import { batchRequests, prepareClientBatch } from './prepareClientBatch.js';
 import { readinessRetryDelaysMs } from './readinessCheck.js';
@@ -294,6 +295,11 @@ export interface RunEvalOptions {
     | EvalVariant[]
     | ((configVariants: readonly EvalVariant[]) => EvalVariant[]);
   redactStoredResponses?: boolean;
+  /**
+   * Keep a recording of each trial's screen (`mst run --record`; ADR 0023),
+   * as the eval config's `record` does.
+   */
+  record?: RecordMode;
   /**
    * Grade the trials: assertions, judges and pairwise judges. `false` only
    * collects (`mst run --no-grade`): the run keeps its transcripts, with no
@@ -486,6 +492,26 @@ function runSelection(options: RunEvalOptions): RunSelection | undefined {
 
 function selectionHashOf(selection: RunSelection): string {
   return createHash('sha256').update(JSON.stringify(selection)).digest('hex');
+}
+
+/** Warns about each variant whose trials can't keep a recording (ADR 0023). */
+function warnUnrecordedVariants(
+  evalConfig: EvalConfig,
+  variants: readonly EvalVariant[],
+  os: NodeJS.Platform | undefined
+): void {
+  for (const variant of variants) {
+    const { type } = (clientPatchOf(variant) ??
+      clientPatchOf(evalConfig) ?? { type: DEFAULT_CLIENT }) as ClientConfig;
+    if (!getClient(type).recordsScreen)
+      console.warn(
+        `[mst] Variant "${variant.name}" runs client "${type}", which can't record its screen: its trials keep no recording.`
+      );
+    else if (os === 'darwin')
+      console.warn(
+        `[mst] Variant "${variant.name}" runs on macOS, where MST records no screen: its trials keep an unavailable recording.`
+      );
+  }
 }
 
 function resolveClient(
@@ -1849,6 +1875,8 @@ export async function resumeRun(
       rootDir,
       outputDir: evalDirectory,
       redactStoredResponses: run.redactStoredResponses,
+      // The trials it collects again are recorded as the run's were.
+      ...(run.record ? { record: run.record } : {}),
       runner,
       runnerOptions,
       // A run collected with --no-grade stays ungraded: grade it with
@@ -2024,6 +2052,8 @@ async function evaluate(
     simulateWrites === configSimulatesWrites
       ? connectors.evalConfig
       : { ...connectors.evalConfig, simulateWrites };
+  // Workers read `record` from the eval config too.
+  if (options.record) evalConfig = { ...evalConfig, record: options.record };
 
   // With the plugins loaded, so a plugin runner resolves too.
   const resolvedRunner = resolveRunner(
@@ -2117,6 +2147,15 @@ async function evaluate(
     options.redactStoredResponses ??
     (evalConfig.redactStoredResponses as boolean | undefined) ??
     REDACT_STORED_RESPONSES_BY_DEFAULT;
+  if (evalConfig.record && !regrade) {
+    // A recording shows everything the trial's screen did: a redacted run
+    // keeps no artifacts, so it would keep none.
+    if (redact)
+      throw new Error(
+        `Recording trials' screens (record: "${evalConfig.record}") keeps the recordings in the run, beside its full transcripts: set "redactStoredResponses": false in the eval config.`
+      );
+    warnUnrecordedVariants(evalConfig, variants, trialOS);
+  }
   /** The summary as the run stores it: redacted or not, never with local paths. */
   const storedSummaryOf = (summary: EvaluationSummary): EvaluationSummary =>
     withoutTrialArtifacts(
@@ -3405,6 +3444,10 @@ async function evaluate(
             optionKey: optionKeyOfEval.id,
           }),
       redactStoredResponses: redact,
+      // A regrade or a resume keeps what its trials were recorded with.
+      ...((replay ? replay.run.record : evalConfig.record)
+        ? { record: replay ? replay.run.record : evalConfig.record }
+        : {}),
       // A regrade or a resume keeps the setting its transcripts were collected
       // with.
       ...((replay ? replay.run.simulateWrites : simulateWrites)

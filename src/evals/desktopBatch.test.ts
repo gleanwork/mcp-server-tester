@@ -1130,6 +1130,19 @@ describe('openDesktopSession', () => {
     await expect(session.diagnose!()).rejects.toThrow('session is closed');
   });
 
+  it("gives the adapter's display, when it has one, for a recording", async () => {
+    const shown = await openDesktopSession(
+      fakeClient({ display: (state) => `:${state.id.length}` })
+    );
+    expect(shown.display).toBe(':7');
+    await shown.close();
+    const none = await openDesktopSession(
+      fakeClient({ display: () => undefined })
+    );
+    expect(none).not.toHaveProperty('display');
+    await none.close();
+  });
+
   it('requires an explicit reset without resubmitting the failed trial', async () => {
     const runCase = vi.fn(
       async (): Promise<DesktopCaseOutcome> => ({

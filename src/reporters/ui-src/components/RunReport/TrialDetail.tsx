@@ -1,7 +1,8 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useRef } from 'react';
 import type {
   RunReportEvent,
   RunReportPreference,
+  RunReportRecording,
   RunReportTrial,
   RunReportWrites,
 } from '../../types';
@@ -199,6 +200,76 @@ function Answer({ text }: { text: string }) {
   );
 }
 
+function clock(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+/**
+ * The trial's screen recording (ADR 0023): closed until opened, so the
+ * report loads no video it isn't asked for.
+ */
+function RecordingView({ recording }: { recording: RunReportRecording }) {
+  const video = useRef<HTMLVideoElement>(null);
+  if (!recording.src)
+    return (
+      <p className="font-mono text-xs text-muted-foreground">
+        No screen recording{recording.reason ? `: ${recording.reason}` : ''}
+      </p>
+    );
+  const seek = (ms: number) => {
+    if (!video.current) return;
+    video.current.currentTime = ms / 1000;
+    void video.current.play().catch(() => {});
+  };
+  return (
+    <details>
+      <summary className="cursor-pointer font-mono text-xs text-muted-foreground">
+        screen recording
+        {recording.durationMs !== undefined &&
+          ` (${clock(recording.durationMs)})`}
+        {recording.status === 'truncated' && ', cut short'}
+      </summary>
+      <div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-1">
+        <video
+          ref={video}
+          src={recording.src}
+          controls
+          preload="none"
+          className="w-full rounded border"
+          aria-label="Screen recording"
+        />
+        {recording.status === 'truncated' && recording.reason && (
+          <p className={`rounded px-2 py-1 text-xs ${TONE.warn}`}>
+            Cut short: {recording.reason}
+          </p>
+        )}
+        {(recording.segments?.length ?? 0) > 1 && (
+          <span className="flex flex-wrap gap-2 text-xs">
+            {recording.segments!.map((segment, i) => (
+              <button
+                key={i}
+                type="button"
+                className="rounded border px-1.5 font-mono hover:bg-muted"
+                onClick={() => seek(segment.startMs)}
+              >
+                {segment.name} {clock(segment.startMs)}
+              </button>
+            ))}
+          </span>
+        )}
+        <a
+          href={recording.src}
+          className="text-xs text-muted-foreground underline"
+          download
+        >
+          Download the recording
+        </a>
+      </div>
+    </details>
+  );
+}
+
 /** One trial in full: its scores, its transcript, its answer. */
 export function TrialView({
   trial,
@@ -306,6 +377,7 @@ export function TrialView({
       )}
       {trial.writes && <WriteRecordView writes={trial.writes} />}
       {trial.finalText && <Answer text={trial.finalText} />}
+      {trial.recording && <RecordingView recording={trial.recording} />}
     </li>
   );
 }

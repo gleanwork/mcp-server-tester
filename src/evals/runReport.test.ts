@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { recordableOptions, recordedDeclaration, runEval } from './runEval.js';
 import { buildRunReport, runReportPath } from './runReport.js';
-import { readRunDirectory } from './runFormat.js';
+import { readRunDirectory, trialArtifactsPath } from './runFormat.js';
 import { resetPluginsForTests } from '../plugins/extensions.js';
 import type { Plugin } from '../plugins/plugin.js';
 import type { MCPRunReportData } from '../types/reporter.js';
@@ -617,6 +617,67 @@ describe('the run report', () => {
     expect(buildRunReport(stored).graders).toEqual([
       { name: 'toolsTriggered', judge: false, readsAnswer: false },
     ]);
+  });
+
+  it("links each trial's screen recording from the report's page", async () => {
+    const stored = await readRunDirectory((await run()).outputDir);
+    const results = stored.summary.results.filter(
+      (r) => r.variant === 'longer'
+    );
+    const [first, second] = results;
+    const write = async (caseId: string, info: unknown) => {
+      const dir = path.join(
+        stored.directory,
+        trialArtifactsPath('longer', caseId, 0),
+        'mst-recording'
+      );
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, 'recording.json'),
+        typeof info === 'string' ? info : JSON.stringify(info)
+      );
+    };
+    await write(first!.id, {
+      status: 'truncated',
+      reason: 'the recording reached its limit of 8 bytes',
+      file: 'screen.mp4',
+      durationMs: 61_000,
+      segments: [
+        { name: 'turn', startMs: 0 },
+        { name: 'retry', startMs: 30_000 },
+        { name: 7 },
+      ],
+    });
+    await write(second!.id, {
+      status: 'unavailable',
+      reason: "ffmpeg didn't start",
+      file: 'screen.mp4',
+    });
+    const trials = buildRunReport(stored).trials.longer!;
+    expect(trials[first!.id]![0]!.recording).toEqual({
+      status: 'truncated',
+      reason: 'the recording reached its limit of 8 bytes',
+      src: `../artifacts/longer/${encodeURIComponent(first!.id)}/0/mst-recording/screen.mp4`,
+      durationMs: 61_000,
+      segments: [
+        { name: 'turn', startMs: 0 },
+        { name: 'retry', startMs: 30_000 },
+      ],
+    });
+    // An unavailable recording has no video to link.
+    expect(trials[second!.id]![0]!.recording).toEqual({
+      status: 'unavailable',
+      reason: "ffmpeg didn't start",
+    });
+    // A record MST can't read: no recording.
+    await write(first!.id, '{"status":"lost"}');
+    expect(
+      buildRunReport(stored).trials.longer![first!.id]![0]!.recording
+    ).toBeUndefined();
+    await write(first!.id, 'not json');
+    expect(
+      buildRunReport(stored).trials.longer![first!.id]![0]!.recording
+    ).toBeUndefined();
   });
 
   it('has no transcript for a client that cannot see tool calls', async () => {

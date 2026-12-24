@@ -1851,6 +1851,16 @@ describe('safe receipts and bounded diagnosis', () => {
     }
   });
 
+  it('walks through no file when the answer presents none', async () => {
+    const ui = new AccountUi();
+    expect(await run('walkthrough', ui)).toMatchObject({
+      status: 'walked',
+      files_shown: 0,
+      pages_shown: 0,
+      action_count: 0,
+    });
+  });
+
   it.each([undefined, 'relative'])(
     'rejects invalid diagnostic directory %s',
     async (dir) => {

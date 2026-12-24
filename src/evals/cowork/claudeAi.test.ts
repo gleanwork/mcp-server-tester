@@ -943,6 +943,18 @@ describe('coworkClaudeAi lifecycle (offline)', () => {
     });
   }
 
+  it("walks through the answer's files on the desktop it wraps", async () => {
+    expect(adapter().walkthrough).toBeUndefined();
+    const walkthrough = vi.fn(async () => ({ files: 1, pages: 2 }));
+    base.walkthrough = walkthrough;
+    const options = { deadlineAt: 1, env: {} };
+    expect(await adapter().walkthrough!(options)).toEqual({
+      files: 1,
+      pages: 2,
+    });
+    expect(walkthrough).toHaveBeenCalledWith(options);
+  });
+
   async function prepare(desktop: CoworkDesktop) {
     const session = await drive(
       desktop.prepare({

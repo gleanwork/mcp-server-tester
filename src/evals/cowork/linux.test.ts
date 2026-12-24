@@ -232,6 +232,49 @@ describe('a failed Linux Cowork case (diagnose)', () => {
   });
 });
 
+describe('a recorded Linux Cowork trial (walkthrough)', () => {
+  it("runs the driver until the caller's deadline and reads what it showed", async () => {
+    child.responses.push({
+      value: {
+        status: 'walked',
+        action_count: 4,
+        duration_ms: 5,
+        files_shown: 1,
+        pages_shown: 2,
+      },
+    });
+    expect(
+      await linuxCoworkPlatform.walkthrough!({
+        deadlineAt: Date.now() + 90_000,
+        env: session,
+      })
+    ).toEqual({ files: 1, pages: 2 });
+    const args = child.exec.mock.calls[0]![1] as string[];
+    expect(args[args.indexOf('--mode') + 1]).toBe('walkthrough');
+    // Its own limit, not a driver call's usual few seconds.
+    expect(Number(args[args.indexOf('--timeout-ms') + 1])).toBeGreaterThan(
+      60_000
+    );
+  });
+
+  it('reads a receipt without counts as nothing shown', async () => {
+    child.responses.push({
+      value: {
+        status: 'walked',
+        action_count: 0,
+        duration_ms: 5,
+        files_shown: -1,
+      },
+    });
+    expect(
+      await linuxCoworkPlatform.walkthrough!({
+        deadlineAt: Date.now() + 90_000,
+        env: session,
+      })
+    ).toEqual({ files: 0, pages: 0 });
+  });
+});
+
 describe('caller-owned Linux Cowork desktop', () => {
   it('only probes prepared settings and never changes or tears down the runtime', async () => {
     const lifecycle = await prepare();

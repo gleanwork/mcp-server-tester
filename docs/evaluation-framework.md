@@ -50,7 +50,7 @@ runtime validation is provided by `EvalConfigSchema`.
 
 A key the schema doesn't define is an error, in an eval config and in a dataset, so a misspelling fails instead of being ignored. So is a setting the selected client can't honour, such as `tools` (tool metadata) for a client that doesn't present tool variants. `--dry-run` reports all of these, including in datasets.
 
-- **Run controls** (`trials`, `maxCases`, `concurrency`, `filterTags`, `passThreshold`) go at the top level or under `run`.
+- **Run controls** (`trials`, `maxCases`, `concurrency`, `filterTags`, `passThreshold`, `record`) go at the top level or under `run`.
 - **Run-wide limits** (`limits`) cap how many trials run at once across a runner's shards, per LLM provider (from each trial's model: `anthropic`, `openai`, ...) and per server label: `"limits": { "providers": { "anthropic": 3 }, "servers": { "slack": 2 } }`. A worker waits for room before each trial, and its trial gives the room back when it finishes. Shared configs can set them, so an organization's rate limits live in its plugin.
 - **Client defaults:** `model`, `provider`, `maxToolCalls`, `timeout`, `temperature` and `maxTokens` default each client option of that name, for the clients that take it.
 - **The client:** `client` names the client under test, `model` the model it uses, and `clientOptions` the client's other options. A variant or case may set any of the three; it inherits the eval config's `clientOptions` only when it uses the same client.
@@ -787,6 +787,42 @@ none). The
 `codex-cli`, `chatgpt` and `codex-app` clients' is
 `{ enumeration, reason, files: [{ path, change, bytes, sha256 }] }`: every
 file the agent created or changed, or why they're unknown.
+
+### Recording the screen
+
+`"record": "screen"` (or `mst run --record screen`) keeps a video of each
+trial's screen, for whoever reviews the run
+([ADR 0023](./adr/0023-a-trial-can-keep-a-recording-of-its-screen.md)). It
+works for the clients whose session runs on an X display MST can record: the
+`cowork`, `chatgpt` and `codex-app` clients on Linux, as in their Docker images.
+A run warns about a variant whose client can't, or that runs on macOS. MST
+starts `ffmpeg` (`MST_FFMPEG` names another one) after any reset, before the
+prompt is sent, and stops it when the trial ends, at 5 frames a second. The
+trial's artifacts keep it in `mst-recording/`:
+
+- `screen.mp4`: the video, up to 256 MiB; a recording that reaches that stops
+  there.
+- `recording.json`: `status` (`recorded`, `truncated` or `unavailable`), the
+  `reason` a recording is truncated or unavailable, `durationMs`, `bytes`, and
+  `segments`: where the trial starts (`turn`), where a retry after a reset
+  starts (`retry`), and where the walkthrough starts (`walkthrough`), in ms;
+  and `walkthrough`: the `files` and `pages` it showed, or the `reason` it
+  showed none.
+
+After a recorded trial that ended without an error, Cowork on Linux walks
+through what it made, on the recording: it opens each file the answer
+presents in Claude's file viewer and pages through it, for up to 90 s. The
+answer and files are already captured, so the walkthrough can't change what
+is graded, and it only views.
+
+A run keeps its record mode in `run.json` (`record`), so `mst run --resume`
+records the trials it collects again the same way.
+
+A recording that fails never fails its trial: it's `unavailable`, and says
+why. The run's report plays each trial's recording. Judges don't see
+`mst-recording/`: it's evidence of the run, not the task's output. A video
+shows everything the screen did, so a recorded run needs
+`"redactStoredResponses": false`, as its full transcripts do.
 
 A copy has limits: 16 MB per file, 64 MB in all, 4,096 entries and 16
 directories deep. A copy that fails (over a limit, or a directory that's gone)

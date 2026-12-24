@@ -1,6 +1,45 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { z } from 'zod';
-import { collectClientBatch } from './desktopBatch.js';
+import { collectClientBatch, retriesTrials } from './desktopBatch.js';
+
+/** A recorder that records nothing: each recording is a directory of its own. */
+const recorder = vi.hoisted(() => ({
+  started: [] as Array<{ display: string | undefined; marks: string[] }>,
+  /** What each recording was told its walkthrough showed. */
+  walked: [] as unknown[],
+  /** The directories stopped recordings made. */
+  dirs: [] as string[],
+  /** Recordings whose stop makes no directory. */
+  failing: false,
+  /** Where recordings go, instead of the temporary directory. */
+  base: undefined as string | undefined,
+}));
+vi.mock('./screenRecording.js', () => ({
+  async startScreenRecording({ display }: { display: string | undefined }) {
+    const marks: string[] = [];
+    recorder.started.push({ display, marks });
+    return {
+      mark(name: string) {
+        marks.push(name);
+      },
+      walkedThrough(result: unknown) {
+        recorder.walked.push(result);
+      },
+      async stop() {
+        if (recorder.failing) return undefined;
+        const dir = await fs.mkdtemp(
+          path.join(recorder.base ?? os.tmpdir(), 'mst-rec-test-')
+        );
+        await fs.writeFile(path.join(dir, 'recording.json'), '{}');
+        recorder.dirs.push(dir);
+        return dir;
+      },
+    };
+  },
+}));
 import { ClientUnavailableError } from './clientUnavailable.js';
 import { prepareClientBatch } from './prepareClientBatch.js';
 import type {
@@ -465,5 +504,260 @@ describe('client session collection', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(await operation).toHaveLength(2);
     expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('screen recording (ADR 0023)', () => {
+  const recorded = {
+    ...context,
+    evalConfig: { ...context.evalConfig, record: 'screen' as const },
+  };
+  const made: string[] = [];
+  afterEach(async () => {
+    recorder.started.length = 0;
+    recorder.walked.length = 0;
+    recorder.failing = false;
+    await Promise.all(
+      [...made.splice(0), ...recorder.dirs.splice(0)].map((dir) =>
+        fs.rm(dir, { recursive: true, force: true })
+      )
+    );
+  });
+  const keep = (dir: string | undefined) => {
+    if (dir) made.push(dir);
+    return dir;
+  };
+
+  it("records each trial on its session's display, beside its artifacts", async () => {
+    const own = keep(await fs.mkdtemp(path.join(os.tmpdir(), 'mst-own-')))!;
+    let index = 0;
+    const results = await collectClientBatch(
+      definition(async () =>
+        session({
+          display: ':99',
+          async run() {
+            return {
+              result: {
+                finalText: 'ok',
+                events: [],
+                ...(index++ === 0
+                  ? { artifacts: { dir: own, include: ['outputs'] } }
+                  : {}),
+              },
+              continuation: 'continue',
+            };
+          },
+        })
+      ),
+      requests(2),
+      recorded
+    );
+    expect(recorder.started).toEqual([
+      { display: ':99', marks: [] },
+      { display: ':99', marks: [] },
+    ]);
+    // The client's own artifacts keep their folder and include.
+    expect(results[0]!.artifacts).toMatchObject({
+      dir: own,
+      include: ['outputs'],
+    });
+    // A trial with none gets an empty folder of its own, for the recording.
+    const second = results[1]!.artifacts!;
+    keep(second.dir);
+    expect(second).toMatchObject({ include: [], temporary: true });
+    expect(await fs.readdir(second.dir)).toEqual([]);
+    for (const result of results) {
+      keep(result.artifacts!.recording);
+      expect(await fs.readdir(result.artifacts!.recording!)).toEqual([
+        'recording.json',
+      ]);
+    }
+  });
+
+  it('records nothing unless the run asks', async () => {
+    const results = await collectClientBatch(
+      definition(async () => session({ display: ':99' })),
+      requests(1),
+      context
+    );
+    expect(recorder.started).toEqual([]);
+    expect(results[0]!.artifacts).toBeUndefined();
+  });
+
+  it('marks where a retried trial starts again', async () => {
+    let index = 0;
+    const results = await collectClientBatch(
+      retriesTrials(
+        definition(async () =>
+          session({
+            async run() {
+              return index++ === 0
+                ? {
+                    result: {
+                      finalText: '',
+                      events: [],
+                      error: 'not sent',
+                      diagnostics: { failureKind: 'not-submitted' },
+                    },
+                    continuation: 'reset',
+                  }
+                : {
+                    result: { finalText: 'ok', events: [] },
+                    continuation: 'continue',
+                  };
+            },
+          })
+        )
+      ),
+      requests(1),
+      recorded
+    );
+    // A session that gives no display: the recorder says so.
+    expect(recorder.started).toEqual([
+      { display: undefined, marks: ['retry'] },
+    ]);
+    expect(results[0]!.finalText).toBe('ok');
+    keep(results[0]!.artifacts?.dir);
+    keep(results[0]!.artifacts?.recording);
+  });
+
+  it('keeps the recording of a trial that threw', async () => {
+    let index = 0;
+    const results = await collectClientBatch(
+      definition(async () =>
+        session({
+          async run(trial) {
+            if (index++ === 1) throw new Error('the app went away');
+            return {
+              result: { finalText: trial.input.prompt, events: [] },
+              continuation: 'continue',
+            };
+          },
+        })
+      ),
+      requests(3),
+      recorded
+    );
+    expect(recorder.started).toHaveLength(2);
+    expect(results[1]!.error).toContain('the app went away');
+    keep(results[1]!.artifacts?.dir);
+    expect(results[1]!.artifacts?.recording).toBe(recorder.dirs[1]);
+    // The trial it blocked never ran: no recording.
+    expect(results[2]!.artifacts).toBeUndefined();
+  });
+
+  it("removes the recording when the batch's first trial throws", async () => {
+    await expect(
+      collectClientBatch(
+        definition(async () =>
+          session({
+            async run() {
+              throw new Error('the app went away');
+            },
+          })
+        ),
+        requests(1),
+        recorded
+      )
+    ).rejects.toThrow('the app went away');
+    expect(recorder.dirs).toHaveLength(1);
+    await expect(fs.stat(recorder.dirs[0]!)).rejects.toThrow();
+  });
+
+  it('loses only the recording when its trial gets no folder for it', async () => {
+    recorder.base = os.tmpdir();
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = path.join(os.tmpdir(), 'mst-no-such-tmp', 'deeper');
+    try {
+      const results = await collectClientBatch(
+        definition(async () => session()),
+        requests(1),
+        recorded
+      );
+      expect(results[0]!.artifacts).toBeUndefined();
+      expect(results[0]!.finalText).toBe('prompt 0');
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+      recorder.base = undefined;
+    }
+    await expect(fs.stat(recorder.dirs[0]!)).rejects.toThrow();
+  });
+
+  it('walks through what a recorded trial made, only after it succeeded', async () => {
+    let index = 0;
+    const walkthrough = vi.fn(async (deadlineAt: number) => {
+      // The walkthrough's own limit, from when it starts.
+      expect(deadlineAt - Date.now()).toBeGreaterThan(89_000);
+      expect(deadlineAt - Date.now()).toBeLessThanOrEqual(90_000);
+      return { files: 2, pages: 3 };
+    });
+    const results = await collectClientBatch(
+      definition(async () =>
+        session({
+          async run() {
+            return {
+              result: {
+                finalText: 'ok',
+                events: [],
+                ...(index++ === 1 ? { error: 'timed out' } : {}),
+              },
+              continuation: 'continue',
+            };
+          },
+          walkthrough,
+        })
+      ),
+      requests(2),
+      recorded
+    );
+    expect(walkthrough).toHaveBeenCalledOnce();
+    expect(recorder.started.map((started) => started.marks)).toEqual([
+      ['walkthrough'],
+      [],
+    ]);
+    expect(recorder.walked).toEqual([{ files: 2, pages: 3 }]);
+    for (const result of results) {
+      keep(result.artifacts?.dir);
+      keep(result.artifacts?.recording);
+    }
+  });
+
+  it('keeps the trial when its walkthrough fails, and never walks unrecorded trials', async () => {
+    const failing = vi.fn(async () => {
+      throw new Error('the viewer went away');
+    });
+    const results = await collectClientBatch(
+      definition(async () => session({ walkthrough: failing })),
+      requests(1),
+      recorded
+    );
+    expect(results[0]!.finalText).toBe('prompt 0');
+    expect(results[0]!.error).toBeUndefined();
+    expect(recorder.walked).toEqual([
+      { reason: expect.stringContaining('the viewer went away') },
+    ]);
+    keep(results[0]!.artifacts?.dir);
+    keep(results[0]!.artifacts?.recording);
+
+    const unrecorded = vi.fn(async () => ({ files: 0, pages: 0 }));
+    await collectClientBatch(
+      definition(async () => session({ walkthrough: unrecorded })),
+      requests(1),
+      context
+    );
+    expect(unrecorded).not.toHaveBeenCalled();
+  });
+
+  it('keeps the result as it is when the recording made no directory', async () => {
+    recorder.failing = true;
+    const results = await collectClientBatch(
+      definition(async () => session()),
+      requests(1),
+      recorded
+    );
+    expect(recorder.started).toHaveLength(1);
+    expect(results[0]!.artifacts).toBeUndefined();
+    expect(results[0]!.finalText).toBe('prompt 0');
   });
 });

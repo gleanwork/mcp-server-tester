@@ -15,6 +15,8 @@ import {
   ALL_ARTIFACTS,
   ARTIFACT_LIMITS,
   DIAGNOSIS_DIR,
+  RECORDING_DIR,
+  RECORDING_LIMITS,
 } from './allArtifacts.js';
 import { failedAfterClient } from './trialEnding.js';
 import { jsonCopy } from '../utils/jsonFile.js';
@@ -127,13 +129,40 @@ export async function copyArtifacts(
       ).catch(() => {
         // Only the diagnosis is lost: the trial keeps its own evidence.
       });
+    // A new trial's recording, or a stored copy's.
+    const recording =
+      artifacts.recording ??
+      (isAllArtifacts(artifacts.include)
+        ? await fs
+            .lstat(path.join(artifacts.dir, RECORDING_DIR))
+            .then((stats) =>
+              stats.isDirectory()
+                ? path.join(artifacts.dir, RECORDING_DIR)
+                : undefined
+            )
+            .catch(() => undefined)
+        : undefined);
+    if (recording)
+      await copyArtifactsTo(
+        { dir: recording, include: ALL_ARTIFACTS },
+        path.join(target, RECORDING_DIR),
+        RECORDING_LIMITS
+      ).catch(() => {
+        // Only the recording is lost: the trial keeps its own evidence.
+      });
   } finally {
     // A directory made for this trial alone: the copy is all that's kept.
     if (artifacts.temporary)
       await fs.rm(artifacts.dir, { recursive: true, force: true });
     if (artifacts.diagnosis)
       await fs.rm(artifacts.diagnosis, { recursive: true, force: true });
+    if (artifacts.recording)
+      await fs.rm(artifacts.recording, { recursive: true, force: true });
   }
+}
+
+function isAllArtifacts(include: readonly string[]): boolean {
+  return include.length === 1 && include[0] === '**';
 }
 
 async function copyArtifactsTo(
@@ -154,6 +183,8 @@ async function copyArtifactsTo(
       throw new Error(`it is more than ${limits.depth} directories deep`);
     const from = path.join(artifacts.dir, ...relative);
     for (const entry of await fs.readdir(from, { withFileTypes: true })) {
+      // A recording is copied on its own, under its own limits.
+      if (relative.length === 0 && entry.name === RECORDING_DIR) continue;
       if (++entries > limits.entries)
         throw new Error(`it has more than ${limits.entries} entries`);
       const segments = [...relative, entry.name];

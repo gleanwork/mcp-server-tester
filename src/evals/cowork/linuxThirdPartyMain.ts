@@ -14,6 +14,7 @@ import {
   type ThirdPartyReceipt,
 } from './linuxThirdPartyDriver.js';
 import { LinuxUiError, type LinuxUi } from './linuxUi.js';
+import { walkThroughFiles } from './linuxWalkthrough.js';
 import { xwdToPng } from './xwdPng.js';
 
 const operation = z.enum([
@@ -23,6 +24,7 @@ const operation = z.enum([
   'hitl',
   'answer',
   'diagnose',
+  'walkthrough',
 ]);
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const ACCOUNT_ENVIRONMENT = [
@@ -160,7 +162,7 @@ async function main(): Promise<void> {
     });
     if (values.help) {
       process.stdout.write(
-        'Linux managed Cowork: --mode <probe|reset|submit|hitl|answer|diagnose> --timeout-ms <ms> --max-actions <count>\n'
+        'Linux managed Cowork: --mode <probe|reset|submit|hitl|answer|diagnose|walkthrough> --timeout-ms <ms> --max-actions <count>\n'
       );
       return;
     }
@@ -188,6 +190,9 @@ async function main(): Promise<void> {
     const deadlineAt = started + timeout;
     if (mode.data === 'diagnose') {
       receipt = await diagnose(payload.dir, started, deadlineAt);
+    } else if (mode.data === 'walkthrough') {
+      ui = await connectLinuxUi(process.env, deadlineAt);
+      receipt = await walkThroughFiles(ui, { deadlineAt, maxActions });
     } else {
       ui = await connectLinuxUi(process.env, deadlineAt);
       receipt = await runThirdPartyLinux(mode.data, payload, ui, {

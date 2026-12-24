@@ -44,6 +44,13 @@ ARG MST_SEED_VM_BUNDLE=1
 COPY --chmod=755 bin/vm-bundle-manifest.mjs bin/seed-vm-bundle /opt/mst/bin/
 RUN if [ "${MST_SEED_VM_BUNDLE}" = 1 ]; then /opt/mst/bin/seed-vm-bundle; fi
 
+# ffmpeg records the trials' screen when a run asks (`run.record`, ADR 0023).
+# A layer of its own, so adding it rebuilds nothing above.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/* \
+  && ffmpeg -hide_banner -h demuxer=x11grab >/dev/null
+
 # virtiofsd's seccomp filter needs syscalls a container's default profile
 # denies; the container's own profile still applies.
 RUN real="$(command -v virtiofsd || echo /usr/libexec/virtiofsd)" \

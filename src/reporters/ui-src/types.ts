@@ -24,6 +24,7 @@ export type {
   RunReportEvent,
   RunReportJudgeCalibration,
   RunReportPreference,
+  RunReportRecording,
   RunReportTrial,
   RunReportVariant,
   RunReportWrites,

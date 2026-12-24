@@ -38,6 +38,7 @@ import {
   type TaggedConfig,
 } from './evalConfig.js';
 import { mcpServerLabel, type MCPConfig } from '../config/mcpConfig.js';
+import { RECORD_MODES } from './recordModes.js';
 import { isFirstPartyCowork } from './cowork/firstParty.js';
 
 /**
@@ -139,6 +140,7 @@ const EvalControlsSchema = z
     concurrency: z.number().int().positive().optional(),
     filterTags: z.array(z.string().min(1)).optional(),
     passThreshold: z.number().min(0).max(1).optional(),
+    record: z.enum(RECORD_MODES).optional(),
   })
   .strict();
 

@@ -262,6 +262,45 @@ describe('a run in a runner with shards', () => {
     );
   }, 90_000);
 
+  it('--resume records the trials it collects as the run recorded its own (ADR 0023)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cases = ['record-a', 'record-b', 'record-c', 'record-d'];
+    const lost = cases.filter((id) => shardOf(id, 2) === 1);
+    expect(lost.length).toBeGreaterThan(0);
+    const f = await fixture({
+      redact: false,
+      cases,
+      extra: {
+        client: 'shard-test/client/batch',
+        variants: [{ name: 'only' }],
+      },
+    });
+    // `--record`, not the config's `record`: only run.json keeps it.
+    const partial = await runEval({
+      configPath: path.join(path.dirname(f.outputDir), 'eval.json'),
+      rootDir: path.dirname(f.outputDir),
+      outputDir: f.outputDir,
+      runner: 'fork/runner/children',
+      runnerOptions: { shards: '2', fail: '1' },
+      record: 'screen',
+    });
+    const runId = path.basename(partial.outputDir);
+    const stored = () =>
+      f.readJson<{ record?: string }>(path.join(partial.outputDir, 'run.json'));
+    expect((await stored()).record).toBe('screen');
+
+    const resumed = await f.resume(runId, { shards: '2' });
+
+    const { cases: results } = await f.readJson<{
+      cases: Array<{ id: string; response?: { response?: string } }>;
+    }>(path.join(resumed.outputDir, 'results.json'));
+    expect(results).toHaveLength(cases.length);
+    for (const result of results)
+      expect(result.response?.response).toBe('record screen then');
+    expect((await stored()).record).toBe('screen');
+  }, 90_000);
+
   it('--resume collects an infrastructure failure a retry can help, and keeps one it cannot (ADR 0010)', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const f = await fixture({

@@ -12,6 +12,7 @@ import type {
 import { toolCallEvents } from './clientTranscript.js';
 import { runChatgptTurn, type ChatgptTurn } from './chatgpt/turn.js';
 import type { ChatgptAppConfig } from './chatgpt/config.js';
+import { chatgptDesktopEnvironment } from './chatgpt/driver.js';
 import { ChatgptAppSession } from './chatgptSetup/session.js';
 import { chatgptServers } from './chatgptSetup/config.js';
 import {
@@ -396,6 +397,12 @@ function desktopAdapter(
     reset: () => appSession.restart(),
     dispose: () => appSession.dispose(),
     batchTelemetry: () => appSession.telemetry,
+    // Linux runs the app on the X display of the environment it is given.
+    ...(platform.os === 'linux'
+      ? {
+          display: () => chatgptDesktopEnvironment(appConfigs[0]!).DISPLAY,
+        }
+      : {}),
     async runCase(_session, request, _index, ledger) {
       const config = configs[0]!;
       const serverConfig = prepared[0]!;
@@ -634,6 +641,8 @@ function desktopClient(
     schema: SCHEMAS[product.client],
     ...PRODUCT_DEFINITIONS[product.client],
     evidence: 'structured',
+    // On Linux: the app's X display (ADR 0023).
+    recordsScreen: true,
     // Not verified against MST's local tool-variant proxy.
     toolSurfaceProxy: false,
     // One ChatGPT app window drives one conversation at a time.

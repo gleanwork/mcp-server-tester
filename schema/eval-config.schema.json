@@ -358,9 +358,13 @@
       },
       "description": "Run only cases with one of these tags."
     },
+    "record": {
+      "enum": ["screen"],
+      "description": "Keep a recording of each trial's screen, on the clients that can (ADR 0023). Needs \"redactStoredResponses\": false."
+    },
     "run": {
       "type": "object",
-      "description": "The run controls, grouped: trials, maxCases, concurrency, filterTags, passThreshold.",
+      "description": "The run controls, grouped: trials, maxCases, concurrency, filterTags, passThreshold, record.",
       "additionalProperties": false,
       "properties": {
         "trials": {
@@ -388,6 +392,10 @@
           "minimum": 0,
           "maximum": 1,
           "description": "Default share of a client case's trials that must pass."
+        },
+        "record": {
+          "enum": ["screen"],
+          "description": "Keep a recording of each trial's screen (ADR 0023)."
         }
       }
     },

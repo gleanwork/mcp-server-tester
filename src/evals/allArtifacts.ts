@@ -30,3 +30,23 @@ export const ARTIFACT_LIMITS = {
  * the run, not the task's output: judges don't see it.
  */
 export const DIAGNOSIS_DIR = 'mst-diagnosis';
+
+/**
+ * Where a trial's artifacts keep its screen recording (ADR 0023):
+ * `screen.mp4` and `recording.json`. Evidence for whoever reads the run, like
+ * the diagnosis: judges don't see it. A copy of the artifacts copies it
+ * under `RECORDING_LIMITS`, not `ARTIFACT_LIMITS`.
+ */
+export const RECORDING_DIR = 'mst-recording';
+/** The recording's video, in `RECORDING_DIR`. */
+export const RECORDING_FILE = 'screen.mp4';
+/** What the recording holds (`RecordingInfo`), in `RECORDING_DIR`. */
+export const RECORDING_INFO = 'recording.json';
+
+/** The most a trial's recording may hold; a copy over a limit loses only it. */
+export const RECORDING_LIMITS = {
+  fileBytes: 256 * 1024 * 1024,
+  totalBytes: 257 * 1024 * 1024,
+  entries: 16,
+  depth: 0,
+} as const;

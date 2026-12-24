@@ -56,6 +56,11 @@ import {
   withListedReads,
 } from './readinessCheck.js';
 import { readOnlyServerLabels } from './writeModes.js';
+import {
+  startScreenRecording,
+  type ScreenRecording,
+} from './screenRecording.js';
+import type { RecordMode } from './recordModes.js';
 import type { MCPConfig } from '../config/mcpConfig.js';
 import {
   failedAfterClient,
@@ -145,6 +150,19 @@ export interface DesktopClientAdapter<Session> {
    * on the app. Optional; when it fails, the case keeps only its error.
    */
   diagnose?(session: Session, dir: string): Promise<void>;
+  /**
+   * Shows what a recorded trial made, after its answer and files are
+   * captured (`ClientSession.walkthrough`). Optional.
+   */
+  walkthrough?(
+    session: Session,
+    deadlineAt: number
+  ): Promise<{ files: number; pages: number }>;
+  /**
+   * The X display the app runs on, on this machine, for a run that records
+   * the screen (`ClientSession.display`). Optional.
+   */
+  display?(session: Session): string | undefined;
   /** Tears the desktop down. Receives nothing when `prepare` failed. */
   dispose(session: Session | undefined): Promise<void>;
   /** Telemetry added to every result, e.g. setup timings. */
@@ -264,6 +282,34 @@ async function withDiagnosis(
   };
 }
 
+/** How long a recorded trial's walkthrough may run (ADR 0023). */
+const WALKTHROUGH_MS = 90_000;
+
+/**
+ * Stops the trial's recording and keeps it beside the trial's artifacts
+ * (`mst-recording/`), in a directory of its own when it has none.
+ */
+async function withRecording(
+  result: ClientRunResult,
+  recording: ScreenRecording
+): Promise<ClientRunResult> {
+  const dir = await recording.stop();
+  if (!dir) return result;
+  if (result.artifacts)
+    return { ...result, artifacts: { ...result.artifacts, recording: dir } };
+  try {
+    const empty = await mkdtemp(join(tmpdir(), 'mst-trial-'));
+    return {
+      ...result,
+      artifacts: { dir: empty, include: [], temporary: true, recording: dir },
+    };
+  } catch {
+    // Never costs the trial its result: only the recording is lost.
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    return result;
+  }
+}
+
 /** Two reset retries, after 10 s then 20 s, for clients that opt in. */
 export const RESET_RETRY_DELAYS_MS: readonly number[] = [10_000, 20_000];
 
@@ -347,8 +393,10 @@ export async function openDesktopSession<Session>(
     state = await adapter.prepare();
     const current = state;
     const readiness = adapter.readiness?.(current);
+    const display = adapter.display?.(current);
     return {
       readiness,
+      ...(display ? { display } : {}),
       get lifecycle() {
         return redactedClientRun(
           adapter.batchTelemetry?.(current) ?? {},
@@ -437,6 +485,14 @@ export async function openDesktopSession<Session>(
             },
           }
         : {}),
+      ...(adapter.walkthrough
+        ? {
+            async walkthrough(deadlineAt: number) {
+              assertOpen();
+              return adapter.walkthrough!(current, deadlineAt);
+            },
+          }
+        : {}),
       close() {
         closed = true;
         closing ??= dispose();
@@ -517,6 +573,8 @@ export async function collectClientBatch(
     groups.set(key, group);
   }
   const results: ClientRunResult[] = [];
+  // Validated: `run.record` is `record` by now.
+  const record = context.evalConfig.record;
   for (const indices of groups.values()) {
     if (cancelled?.()) break;
     const group = indices.map((index) => requests[index]!);
@@ -580,6 +638,7 @@ export async function collectClientBatch(
           retry:
             (definition as { [RETRIES_TRIALS]?: true })[RETRIES_TRIALS] ===
             true,
+          ...(record ? { record } : {}),
         },
         secrets,
         cancelled
@@ -627,6 +686,8 @@ async function runSessionBatch(
     readOnly?: (servers: readonly MCPConfig[]) => ReadonlySet<string>;
     /** See `retriesTrials`. */
     retry?: boolean;
+    /** What to record of each trial (`run.record`, ADR 0023). */
+    record?: RecordMode;
   },
   secrets: readonly string[],
   cancelled?: () => boolean
@@ -646,6 +707,8 @@ async function runSessionBatch(
   const results: ClientRunResult[] = [];
   // Results whose trial proved its own evidence (see `verified`).
   const verified = new Set<ClientRunResult>();
+  // The recording of the trial that is running, if the run records them.
+  let recording: ScreenRecording | undefined;
   let executionError: unknown;
   let executionFailed = false;
   let cleanupError: Error | undefined;
@@ -700,6 +763,9 @@ async function runSessionBatch(
         trial: request.trial,
         input: { prompt: request.input.prompt },
       };
+      // After any reset, before the prompt is sent.
+      if (context.record === 'screen')
+        recording = await startScreenRecording({ display: session.display });
       let outcome = await session.run(trial);
       // A failure `mst run --resume` would collect again is retried here,
       // once, after a reset: it costs the trial an attempt, not the batch.
@@ -720,6 +786,7 @@ async function runSessionBatch(
           blocked = `Not submitted because ${theApp} could not be reset after an earlier failed case: ${redact(error, 'reset failed')}`;
         }
         if (reset) {
+          recording?.mark('retry');
           outcome = await session.run(trial);
           outcome.result.telemetry = {
             ...outcome.result.telemetry,
@@ -727,13 +794,38 @@ async function runSessionBatch(
           };
         }
       }
+      // What the trial made, shown on its recording (ADR 0023): after its
+      // answer and files are captured, so nothing graded can change.
+      if (
+        recording &&
+        session.walkthrough &&
+        outcome.continuation === 'continue' &&
+        !outcome.result.error &&
+        !cancelled?.()
+      ) {
+        recording.mark('walkthrough');
+        try {
+          recording.walkedThrough(
+            await session.walkthrough(Date.now() + WALKTHROUGH_MS)
+          );
+        } catch (error) {
+          // Never costs the trial its result: the recording just shows less.
+          recording.walkedThrough({
+            reason: redact(error, 'walkthrough failed').slice(0, 500),
+          });
+        }
+      }
       resetBeforeCase = outcome.continuation === 'reset';
+      const recorded = recording
+        ? await withRecording(outcome.result, recording)
+        : outcome.result;
+      recording = undefined;
       // Before the reset changes what the desktop shows. Its calls on
       // `read-only` servers are checked against the tools they listed.
       const result = checkReadOnlyCalls(
-        resetBeforeCase && outcome.result.error
-          ? await withDiagnosis(session, outcome.result)
-          : outcome.result,
+        resetBeforeCase && recorded.error
+          ? await withDiagnosis(session, recorded)
+          : recorded,
         readiness?.ready
           ? withListedReads(
               readiness.readOnlyTools,
@@ -763,13 +855,18 @@ async function runSessionBatch(
       const reason = redact(error, `${name} batch execution failed.`);
       // The case that threw may have been submitted: its outcome is unknown.
       if (results.length < requests.length) {
-        const failed: ClientRunResult = {
+        const thrown: ClientRunResult = {
           ...notSubmitted(`The ${name} case failed: ${reason}`),
           diagnostics: { failureKind: 'process' },
           telemetry: {
             caseExecution: { status: 'failed', continuation: 'blocked' },
           },
         };
+        // What the screen showed up to the failure.
+        const failed = recording
+          ? await withRecording(thrown, recording)
+          : thrown;
+        recording = undefined;
         // Reported before the diagnosis and cleanup, which a worker may not
         // survive: the cases after the one that threw were never sent.
         const unsent: ClientRunResult[] = [];
@@ -792,6 +889,9 @@ async function runSessionBatch(
       executionError = error;
     }
   } finally {
+    // The batch's first trial threw: no result keeps its recording.
+    const left = await recording?.stop();
+    if (left) await rm(left, { recursive: true, force: true }).catch(() => {});
     try {
       await session.close();
     } catch (error) {

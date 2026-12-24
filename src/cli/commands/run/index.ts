@@ -41,6 +41,8 @@ export interface RunOptions {
   maxCases?: string | number;
   /** `--trials`: trials per case. */
   trials?: string | number;
+  /** `--record <mode>`: keep a recording of each trial (ADR 0023). */
+  record?: string;
   outputDir?: string;
   secretsFile?: string;
   /** Credential store for connector servers: a directory or a plugin's. */
@@ -90,12 +92,22 @@ const NOT_WITH_RESUME = [
   ['filterTag', '--filter-tag'],
   ['maxCases', '--max-cases'],
   ['trials', '--trials'],
+  ['record', '--record'],
   ['dryRun', '--dry-run'],
 ] as const;
 
 import { parseRunnerOptions } from '../../../evals/runners/runnerOptions.js';
+import { RECORD_MODES, type RecordMode } from '../../../evals/recordModes.js';
 
 export { parseRunnerOptions };
+
+function recordMode(value: string): RecordMode {
+  if (!(RECORD_MODES as readonly string[]).includes(value))
+    throw new Error(
+      `--record must be ${RECORD_MODES.map((mode) => `"${mode}"`).join(' or ')}, got "${value}"`
+    );
+  return value as RecordMode;
+}
 
 function positiveInteger(flag: string, value: string | number): number {
   const number = Number(value);
@@ -142,6 +154,20 @@ function selectionArgs(options: RunOptions): string[] {
   ];
 }
 
+/**
+ * The flags a detached run's coordinator runs `mst run` with: what to run
+ * and record, unless it resumes a run as it was started.
+ */
+export function coordinatorRunArgs(options: RunOptions): string[] {
+  return [
+    ...(options.resume === undefined ? selectionArgs(options) : []),
+    ...(options.resume === undefined && options.record !== undefined
+      ? ['--record', recordMode(options.record)]
+      : []),
+    ...(options.allowLiveWrites ? ['--allow-live-writes'] : []),
+  ];
+}
+
 /** Where to look at a detached run, and how to stop it. */
 export function printDetached(
   result: Awaited<ReturnType<typeof detach>>,
@@ -185,10 +211,7 @@ export async function run(options: RunOptions): Promise<void> {
       ...(options.store ? { store: options.store } : {}),
       ...(options.secretsFile ? { secretsFile: options.secretsFile } : {}),
       ...(options.plugins ? { plugins: options.plugins } : {}),
-      runArgs: [
-        ...(options.resume === undefined ? selectionArgs(options) : []),
-        ...(options.allowLiveWrites ? ['--allow-live-writes'] : []),
-      ],
+      runArgs: coordinatorRunArgs(options),
       noGrade: options.grade === false,
       gradeRunner: options.gradeRunner === true,
     });
@@ -213,6 +236,10 @@ export async function run(options: RunOptions): Promise<void> {
       : {}),
     ...(options.trials !== undefined
       ? { trials: positiveInteger('--trials', options.trials) }
+      : {}),
+    // --resume refuses --record above.
+    ...(options.record !== undefined
+      ? { record: recordMode(options.record) }
       : {}),
     ...(options.store ? { store: options.store } : {}),
     ...(options.runner ? { runner: options.runner } : {}),

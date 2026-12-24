@@ -112,6 +112,9 @@ _Avoid_: attachments, session dump
 
 **Failure diagnosis**:
 What a desktop client captured when a case failed and left the app in an unknown state, before the reset changed it: the screen, the controls it showed, the app's logs. For whoever runs the eval, not for judges; it is the failed trial's client artifacts, and kept only where those are.
+
+**Screen recording**:
+A video of a trial's screen, from after any reset to the end of its turn, kept in the trial's client artifacts with a record of whether it is whole, cut short or unavailable, and why ([ADR 0023](docs/adr/0023-a-trial-can-keep-a-recording-of-its-screen.md)). A run records one only when it asks (`record: "screen"`), on a client whose session gives an X display. For whoever reviews the run, not for judges.
 _Avoid_: crash dump, debug bundle
 
 **Evidence**:

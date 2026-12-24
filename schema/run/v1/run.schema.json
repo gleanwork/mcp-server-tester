@@ -175,6 +175,7 @@
       "additionalProperties": {}
     },
     "redactStoredResponses": { "type": "boolean" },
+    "record": { "type": "string", "enum": ["screen"] },
     "simulateWrites": { "type": "boolean", "const": true },
     "gradedFrom": {
       "type": "string",
